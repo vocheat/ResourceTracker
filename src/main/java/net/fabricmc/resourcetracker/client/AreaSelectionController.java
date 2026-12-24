@@ -1,9 +1,6 @@
 package net.fabricmc.resourcetracker.client;
 
-import com.mojang.brigadier.arguments.IntegerArgumentType;
-import com.mojang.brigadier.arguments.ArgumentType;
 import com.mojang.brigadier.builder.LiteralArgumentBuilder;
-import com.mojang.brigadier.builder.RequiredArgumentBuilder;
 import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallback;
 import net.fabricmc.fabric.api.client.command.v2.FabricClientCommandSource;
 import net.fabricmc.resourcetracker.client.gui.AreaListScreen;
@@ -39,10 +36,6 @@ public final class AreaSelectionController {
         return LiteralArgumentBuilder.literal(name);
     }
 
-    private static <T> RequiredArgumentBuilder<FabricClientCommandSource, T> argument(String name, ArgumentType<T> type) {
-        return RequiredArgumentBuilder.argument(name, type);
-    }
-
     public static void initialize() {
         if (key != null) return;
         key = VersionCompat.registerAreaSelectionKey();
@@ -58,13 +51,13 @@ public final class AreaSelectionController {
     private static LiteralArgumentBuilder<FabricClientCommandSource> cornerCommand(String name, boolean start) {
         return literal(name)
                 .executes(context -> chooseCorner(start, targetBlock(Minecraft.getInstance())))
-                .then(argument("x", IntegerArgumentType.integer(-30_000_000, 29_999_999))
-                        .then(argument("y", IntegerArgumentType.integer())
-                                .then(argument("z", IntegerArgumentType.integer(-30_000_000, 29_999_999))
+                .then(AreaCommandArguments.integer("x", -30_000_000, 29_999_999)
+                        .then(AreaCommandArguments.integer("y")
+                                .then(AreaCommandArguments.integer("z", -30_000_000, 29_999_999)
                                         .executes(context -> chooseCorner(start, new BlockPos(
-                                                IntegerArgumentType.getInteger(context, "x"),
-                                                IntegerArgumentType.getInteger(context, "y"),
-                                                IntegerArgumentType.getInteger(context, "z")))))));
+                                                AreaCommandArguments.getInteger(context, "x"),
+                                                AreaCommandArguments.getInteger(context, "y"),
+                                                AreaCommandArguments.getInteger(context, "z")))))));
     }
 
     /** Called after the main entry point has updated the active world/server list context. */

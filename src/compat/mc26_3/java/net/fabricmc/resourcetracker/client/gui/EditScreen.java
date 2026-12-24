@@ -51,11 +51,12 @@ import java.util.*;
 import java.util.function.Consumer;
 import java.util.function.Function;
 
-/** Editor state stays here while pickers and the raw-material screen are open. */
+/** A list editor session with target, gathering and HUD views. */
 public class EditScreen extends EditorInputScreen {
     private final Screen parent;
     private final TrackerConfig.TrackingList list;
     private final ResourceViewState resources = new ResourceViewState();
+    private final ResourceViewState materials = new ResourceViewState();
     private final ResourceViewState catalogState = new ResourceViewState();
     private final List<Item> catalogItems = new ArrayList<>();
     private final Map<Item, String> catalogNames = new HashMap<>();
@@ -76,7 +77,7 @@ public class EditScreen extends EditorInputScreen {
     private final Map<Button, RowStatus> rowStatuses = new IdentityHashMap<>();
     private List<String> tableIds = List.of();
     private record LabelData(Component text, int x, int y, int color) {}
-    private record RowData(TrackerConfig.TrackedItem tracked, Item catalogItem, int y) {}
+    private record RowData(TrackerConfig.TrackedItem tracked, Item catalogItem, int y, String missing) {}
     private record RowStatus(String name, int target, int stock, boolean collected, boolean pinned) {}
     private String tab = "resources", hudGroup = "content", focusKey, lastFocusKey;
     private boolean catalog, detail, fullPreview, advancedPosition, undoShortcutDown;
@@ -90,7 +91,7 @@ public class EditScreen extends EditorInputScreen {
     private Button undoButton;
     private LabelData stockLabel;
     private int displayedStockCount;
-    private RawMaterialsScreen rawScreen;
+    private List<TrackerConfig.TrackedItem> displayedMaterials = List.of();
 
     public EditScreen(Screen parent, TrackerConfig.TrackingList list) {
         super(Component.translatable("gui.resourcetracker.edit.title"));
@@ -102,6 +103,19 @@ public class EditScreen extends EditorInputScreen {
         return Component.translatable("gui.resourcetracker.compact." + key, args);
     }
 
+    private Component rawText(String key, Object... args) {
+        return Component.translatable("gui.resourcetracker.raw." + key, args);
+    }
+
+    private boolean showingMaterials() {
+        return list.hudRaw && tab.equals("resources") && !catalog;
+    }
+
+    private ResourceViewState rowView() {
+        if (catalog) return catalogState;
+        return showingMaterials() ? materials : resources;
+    }
+
     @Override
     protected void init() {
         if (activeScrollContext != null) scrollPositions.put(activeScrollContext, styleScroll);
@@ -109,6 +123,7 @@ public class EditScreen extends EditorInputScreen {
         String restore = focusKey == null ? lastFocusKey : focusKey;
         int cursor = -1;
         if (discardInvalidDrafts) invalidDrafts.clear();
+        // Capture every invalid field even when the focused control appears earlier in the tab order.
         for (var entry : controls.entrySet()) {
             if (!discardInvalidDrafts && entry.getValue() instanceof EditBox field && !entry.getKey().startsWith("count.")) {
                 if (invalidFields.containsKey(field)) invalidDrafts.put(entry.getKey(), field.getValue());
@@ -117,7 +132,6 @@ public class EditScreen extends EditorInputScreen {
             if (entry.getValue() == getFocused() && (restore == null || restore.equals(entry.getKey()))) {
                 restore = entry.getKey();
                 if (entry.getValue() instanceof EditBox field) cursor = field.getCursorPosition();
-                break;
             }
         }
         discardInvalidDrafts = false;
@@ -144,7 +158,9 @@ public class EditScreen extends EditorInputScreen {
             finishScroll(); footer();
         } else {
             buildHeader();
-            if (tab.equals("hud")) buildHud(); else buildResources();
+            if (tab.equals("hud")) buildHud();
+            else if (showingMaterials()) buildMaterials();
+            else buildResources();
             footer();
         }
         if (restore != null && controls.containsKey(restore)) {
@@ -170,28 +186,33 @@ public class EditScreen extends EditorInputScreen {
                 Component.translatable("gui.resourcetracker.edit.list_name"));
         name.setMaxLength(32767); name.setValue(list.name); name.setResponder(value -> list.name = value);
         register("name", name);
-        int w = (contentWidth - 8) / 3;
+        int tabWidth = (contentWidth - 4) / 2;
         int tabY = nameY + 26;
         contentTop = tabY + 28;
-        String[] ids = {"resources", "raw", "hud"};
-        for (int i = 0; i < ids.length; i++) {
-            String id = ids[i];
-            button("tab." + id, Component.translatable("gui.resourcetracker.ui." + id), left + i * (w + 4), tabY, w, b -> openTab(id));
-        }
+        button("tab.resources", Component.translatable(list.hudRaw ? "gui.resourcetracker.ui.raw" : "gui.resourcetracker.ui.resources"),
+                left, tabY, tabWidth, b -> openTab("resources"));
+        button("tab.hud", Component.translatable("gui.resourcetracker.ui.hud"),
+                left + tabWidth + 4, tabY, contentWidth - tabWidth - 4, b -> openTab("hud"));
     }
 
-    public void openTab(String next) {
+    private int buildSourceToggle() {
+        int modeWidth = Math.min(tableWidth / 2, Math.max(font.width(text("show_raw")), font.width(text("back_targets"))) + 12);
+        button("view.source", text(list.hudRaw ? "back_targets" : "show_raw"), tableX, contentTop, modeWidth, b -> {
+            TrackerHistory.endCountChange(list);
+            list.hudRaw = !list.hudRaw;
+            detail = false;
+            invalidate();
+            init();
+        });
+        return modeWidth + 6;
+    }
+
+    private void openTab(String next) {
         TrackerHistory.endCountChange(list);
         catalog = false; detail = false; fullPreview = false;
-        if (minecraft == null) return;
-        if ("raw".equals(next)) {
-            if (rawScreen == null) rawScreen = new RawMaterialsScreen(this, list);
-            VersionCompat.setScreen(minecraft, rawScreen);
-        } else {
-            tab = "hud".equals(next) ? "hud" : "resources";
-            focusKey = "tab." + tab;
-            if (VersionCompat.currentScreen(minecraft) == this) init(); else VersionCompat.setScreen(minecraft, this);
-        }
+        tab = next;
+        focusKey = "tab." + tab;
+        init();
     }
 
     private void footer() {
@@ -206,14 +227,16 @@ public class EditScreen extends EditorInputScreen {
     private void buildResources() {
         tableX = left;
         tableWidth = wide ? contentWidth - 216 : contentWidth;
+        int searchOffset = buildSourceToggle();
         int toolY = contentTop;
         int actionsWidth = font.width(text("list_actions")) + 12;
         int addWidth = font.width(text("add")) + 12;
-        boolean inline = wide && tableWidth >= actionsWidth + addWidth + 104;
-        int searchWidth = inline ? tableWidth - actionsWidth - addWidth - 12 : tableWidth;
-        search("resources.search", resources, left, toolY, searchWidth);
+        int availableWidth = tableWidth - searchOffset;
+        boolean inline = wide && availableWidth >= actionsWidth + addWidth + 104;
+        int searchWidth = inline ? availableWidth - actionsWidth - addWidth - 12 : availableWidth;
+        search("resources.search", resources, left + searchOffset, toolY, searchWidth);
         int actionY = inline ? toolY : toolY + 24;
-        int actionX = inline ? left + searchWidth + 6 : left;
+        int actionX = inline ? left + searchOffset + searchWidth + 6 : left;
         boolean separateActions = addWidth + actionsWidth + 6 > tableWidth;
         button("catalog.open", text("add"), actionX, actionY, Math.min(addWidth, tableWidth), b -> { catalog = true; focusKey = "catalog.search"; init(); });
         button("list.actions", text("list_actions"), separateActions ? left : actionX + addWidth + 6,
@@ -250,15 +273,57 @@ public class EditScreen extends EditorInputScreen {
         }
     }
 
+    private void buildMaterials() {
+        displayedMaterials = list.getRawItems();
+        tableX = left;
+        tableWidth = contentWidth;
+        int searchOffset = buildSourceToggle();
+        int actionsWidth = Math.min(font.width(text("list_actions")) + 12, tableWidth);
+        int availableWidth = tableWidth - searchOffset;
+        boolean inline = availableWidth >= actionsWidth + 82;
+        search("materials.search", materials, left + searchOffset, contentTop,
+                inline ? availableWidth - actionsWidth - 6 : availableWidth);
+        button("list.actions", text("list_actions"), inline ? left + tableWidth - actionsWidth : left,
+                inline ? contentTop : contentTop + 24, actionsWidth, b -> openListActions());
+
+        int headingY = contentTop + (inline ? 26 : 50);
+        Component missing = rawText("missing");
+        int summaryWidth = contentWidth - font.width(missing) - 14;
+        Component summary = GatheringUi.summary(list);
+        label(Component.literal(RenderUtils.shortenText(font, summary.getString(), Math.max(1, summaryWidth))),
+                left + 4, headingY, UiTheme.MUTED);
+        label(missing, left + contentWidth - font.width(missing) - 6, headingY, UiTheme.MUTED);
+        rowTop = headingY + 14;
+
+        String filter = materials.query.trim().toLowerCase(Locale.ROOT);
+        List<TrackerConfig.TrackedItem> missingItems = displayedMaterials.stream()
+                .filter(item -> !item.isCompleted())
+                .filter(item -> GatheringUi.matches(item, filter))
+                .toList();
+        buildRows(missingItems, null, materials);
+    }
+
+    private String formatMissing(TrackerConfig.TrackedItem item) {
+        return item.isValid() ? HudRenderCache.formatCount(list, item, item.remaining()) : Integer.toString(item.remaining());
+    }
+
+    private void openMaterial(TrackerConfig.TrackedItem item) {
+        TrackerHistory.endCountChange(list);
+        focusKey = "row." + item.itemId;
+        GatheringUi.choices(this, list, item);
+    }
+
     private void search(String id, ResourceViewState state, int x, int y, int w) {
-        EditBox field = new EditBox(font, x, y, Math.max(1, w), 20, text(id.startsWith("catalog") ? "catalog_search" : "list_search"));
+        Component hint = state == materials ? rawText("search") : text(state == catalogState ? "catalog_search" : "list_search");
+        EditBox field = new EditBox(font, x, y, Math.max(1, w), 20, hint);
         field.setMaxLength(32767); field.setValue(state.query);
-        field.setHint(text(id.startsWith("catalog") ? "catalog_search" : "list_search"));
+        field.setHint(hint);
         field.setResponder(value -> { state.query = value; state.page = 0; focusKey = id; refreshSoon(); });
         register(id, field);
     }
 
     private void buildRows(List<TrackerConfig.TrackedItem> tracked, List<Item> available, ResourceViewState state) {
+        boolean rawRows = state == materials;
         int count = tracked == null ? available.size() : tracked.size();
         tableIds = tracked == null ? available.stream().map(VersionCompat::getItemId).toList()
                 : tracked.stream().map(item -> item.itemId).toList();
@@ -270,22 +335,44 @@ public class EditScreen extends EditorInputScreen {
             TrackerConfig.TrackedItem item = tracked == null ? null : tracked.get(i);
             Item choice = available == null ? null : available.get(i);
             String id = item == null ? VersionCompat.getItemId(choice) : item.itemId;
+            String missing = rawRows ? formatMissing(item) : "";
             Component narration = item == null ? Component.literal(catalogNames.get(choice)).append(". ").append(catalogStatus(id))
+                    : rawRows ? rawText("missing_row", item.getDisplayName(), missing)
                     : text("row", item.getDisplayName(), item.targetCount, item.cachedCount).copy()
                         .append(". ").append(text("manual_collected", status(item.isManuallyCollected())))
                         .append(". ").append(text("pinned", status(item.pinned)));
             Button row = button("row." + id, narration, tableX, y, tableWidth, b -> {
-                if (choice != null) addCatalogItem(choice); else {
+                if (choice != null) addCatalogItem(choice);
+                else if (rawRows) openMaterial(item);
+                else {
                     resources.selectedItemId = item.itemId;
                     detail = !wide; styleScroll = 0;
                     focusKey = "count." + item.itemId; init();
                 }
             });
-            row.setAlpha(0); row.setTooltip(Tooltip.create(narration.copy().append("\n").append(id)));
-            rowButtons.add(row); rows.add(new RowData(item, choice, y));
+            row.setAlpha(0);
+            if (rawRows) row.setHeight(Math.max(1, Math.min(26, footerY - 26 - y)));
+            var help = narration.copy();
+            if (rawRows) {
+                Component details = GatheringUi.details(list, item);
+                if (details != null && !details.getString().isBlank()) help.append("\n").append(details);
+                help.append("\n").append(rawText("row_hint"));
+            } else {
+                help.append("\n").append(id);
+            }
+            row.setTooltip(Tooltip.create(help));
+            rowButtons.add(row); rows.add(new RowData(item, choice, y, missing));
         }
-        if (count == 0) label(Component.translatable(list.items.isEmpty() && !catalog
-                ? "gui.resourcetracker.edit.empty_list" : "gui.resourcetracker.edit.no_results"), tableX + 4, rowTop + 8, UiTheme.MUTED);
+        if (count == 0) {
+            if (rawRows) {
+                if (!state.query.isBlank() && displayedMaterials.stream().anyMatch(item -> !item.isCompleted()))
+                    label(rawText("empty"), tableX + 4, rowTop + 8, UiTheme.MUTED);
+            } else {
+                label(Component.translatable(list.items.isEmpty() && !catalog
+                        ? "gui.resourcetracker.edit.empty_list" : "gui.resourcetracker.edit.no_results"),
+                        tableX + 4, rowTop + 8, UiTheme.MUTED);
+            }
+        }
         int pagerY = footerY - 26;
         Button previous = button("page.previous", Component.literal("<"), tableX, pagerY, 28,
                 b -> { state.page--; init(); });
@@ -422,11 +509,24 @@ public class EditScreen extends EditorInputScreen {
         private EditorActionsScreen() { super(EditScreen.this, EditScreen.this.text("list_actions")); }
         @Override protected void init() {
             layout(40);
-            button(Component.translatable("gui.resourcetracker.family.button"), left, rowTop, contentWidth, b -> {
-                if (minecraft != null) VersionCompat.setScreen(minecraft, new FamilyReplacementScreen(EditScreen.this, list));
-            });
-            button(Component.translatable("gui.resourcetracker.edit.clear"), left, rowTop + 26, contentWidth, b -> confirmClear());
+            if (list.hudRaw) {
+                button(rawText("marks"), left, rowTop, contentWidth, b -> open(new RawMaterialsScreen(this, list)));
+                button(rawText("rules"), left, rowTop + 26, contentWidth, b -> open(new RawRulesScreen(this, list)));
+                button(Component.translatable("gui.resourcetracker.recipe.title"), left, rowTop + 52, contentWidth,
+                        b -> open(new RecipeOptionsScreen(this, list, null)));
+                Component notes = Component.translatable("gui.resourcetracker.recipe.diagnostics", list.rawDiagnostics.size());
+                button(notes, left, rowTop + 78, contentWidth,
+                        b -> open(new RawTextScreen(this, notes, list.rawDiagnostics.stream().map(DiagnosticText::of).toList())));
+            } else {
+                button(Component.translatable("gui.resourcetracker.family.button"), left, rowTop, contentWidth,
+                        b -> open(new FamilyReplacementScreen(EditScreen.this, list)));
+                button(Component.translatable("gui.resourcetracker.edit.clear"), left, rowTop + 26, contentWidth, b -> confirmClear());
+            }
             button(Component.translatable("gui.back"), left, height - 26, contentWidth, b -> onClose());
+        }
+
+        private void open(Screen screen) {
+            if (minecraft != null) VersionCompat.setScreen(minecraft, screen);
         }
     }
 
@@ -461,15 +561,17 @@ public class EditScreen extends EditorInputScreen {
             y += 24;
             if (!hudGroup.equals(group)) continue;
             if (group.equals("content")) {
-                choice("source", text("source", text(list.hudRaw ? "source.raw" : "source.targets")), x, y, w,
-                        List.of(false, true), list.hudRaw, v -> text(v ? "source.raw" : "source.targets"), v -> { list.hudRaw = v; invalidate(); }); y += 24;
-                choice("mode", text("mode", Component.translatable(list.showRemaining ? "gui.resourcetracker.edit.mode_need" : "gui.resourcetracker.edit.mode_count")), x, y, w,
-                        List.of(false, true), list.showRemaining, v -> Component.translatable(v ? "gui.resourcetracker.edit.mode_need" : "gui.resourcetracker.edit.mode_count"), v -> list.showRemaining = v); y += 24;
+                if (!list.hudRaw) {
+                    choice("mode", text("mode", Component.translatable(list.showRemaining ? "gui.resourcetracker.edit.mode_need" : "gui.resourcetracker.edit.mode_count")), x, y, w,
+                            List.of(false, true), list.showRemaining, v -> Component.translatable(v ? "gui.resourcetracker.edit.mode_need" : "gui.resourcetracker.edit.mode_count"), v -> list.showRemaining = v); y += 24;
+                }
                 choice("units", Component.translatable("gui.resourcetracker.edit.units." + list.countUnit.name().toLowerCase(Locale.ROOT)), x, y, w,
                         Arrays.asList(TrackerConfig.CountUnit.values()), list.countUnit,
                         v -> Component.translatable("gui.resourcetracker.edit.units." + v.name().toLowerCase(Locale.ROOT)).append(" · ").append(text("unit_example." + v.name().toLowerCase(Locale.ROOT))), v -> list.countUnit = v); y += 24;
-                styleButton("hide", text("hide_completed", status(list.hideCompleted)), x, y, w,
-                        b -> { list.hideCompleted = !list.hideCompleted; init(); }); y += 24;
+                if (!list.hudRaw) {
+                    styleButton("hide", text("hide_completed", status(list.hideCompleted)), x, y, w,
+                            b -> { list.hideCompleted = !list.hideCompleted; init(); }); y += 24;
+                }
                 choice("sort", Component.translatable(list.sortRemaining ? "gui.resourcetracker.edit.sort_remaining" : "gui.resourcetracker.edit.sort_original"), x, y, w,
                         List.of(false, true), list.sortRemaining, v -> Component.translatable(v ? "gui.resourcetracker.edit.sort_remaining" : "gui.resourcetracker.edit.sort_original"), v -> list.sortRemaining = v); y += 24;
                 scrollingLabels.add(new LabelData(text("row_limit"), x, y + 5, UiTheme.MUTED));
@@ -516,7 +618,13 @@ public class EditScreen extends EditorInputScreen {
 
     private void confirmReset() {
         if (minecraft != null) VersionCompat.setScreen(minecraft, new ConfirmScreen(confirmed -> {
-            if (confirmed) { TrackerConfig.applyDefaults(list); styleScroll = 0; discardInvalidDrafts = true; }
+            if (confirmed) {
+                boolean raw = list.hudRaw;
+                TrackerConfig.applyDefaults(list);
+                list.hudRaw = raw;
+                styleScroll = 0;
+                discardInvalidDrafts = true;
+            }
             VersionCompat.setScreen(minecraft, this);
         }, Component.translatable("gui.resourcetracker.edit.reset"), text("reset_scope")));
     }
@@ -600,7 +708,7 @@ public class EditScreen extends EditorInputScreen {
             }
             if (event instanceof FocusNavigationEvent.ArrowNavigation arrow
                     && (arrow.direction() == ScreenDirection.UP || arrow.direction() == ScreenDirection.DOWN)) {
-                ResourceViewState state = catalog ? catalogState : resources;
+                ResourceViewState state = rowView();
                 int next = state.page * pageSize + focusedIndex + (arrow.direction() == ScreenDirection.DOWN ? 1 : -1);
                 if (next >= 0 && next < tableIds.size()) {
                     String id = tableIds.get(next); state.page = next / pageSize; focusKey = "row." + id; init();
@@ -612,7 +720,7 @@ public class EditScreen extends EditorInputScreen {
     }
 
     @Override protected boolean editorKeyPressed(int keyCode) {
-        if (keyCode == 32 && !catalog) {
+        if (keyCode == 32 && !catalog && !showingMaterials()) {
             for (int i = 0; i < rowButtons.size(); i++) if (rowButtons.get(i).isFocused()) {
                 TrackerConfig.TrackedItem item = rows.get(i).tracked;
                 if (item != null) { TrackerHistory.record(list); item.toggleCollected(); invalidate(); init(); return true; }
@@ -645,7 +753,11 @@ public class EditScreen extends EditorInputScreen {
             undoShortcutDown = down;
         }
         refreshStockLabel();
-        refreshRowMessages();
+        if (showingMaterials()) {
+            if (displayedMaterials != list.getRawItems()) init();
+        } else {
+            refreshRowMessages();
+        }
     }
 
     /** Keep keyboard narration and hover help in sync with the same cached data as the table. */
@@ -691,13 +803,27 @@ public class EditScreen extends EditorInputScreen {
         for (int i = 0; i < rows.size(); i++) {
             RowData row = rows.get(i); TrackerConfig.TrackedItem tracked = row.tracked;
             String id = tracked == null ? VersionCompat.getItemId(row.catalogItem) : tracked.itemId;
-            boolean selected = id.equals(resources.selectedItemId);
+            boolean selected = !showingMaterials() && id.equals(resources.selectedItemId);
             context.fill(tableX, row.y, tableX + tableWidth, row.y + 26,
                     selected || rowButtons.get(i).isHoveredOrFocused() ? UiTheme.HOVER : UiTheme.PANEL);
             if (selected) context.fill(tableX, row.y, tableX + 2, row.y + 26, UiTheme.ACCENT);
             if (tracked == null) context.item(catalogStacks.get(row.catalogItem), tableX + 4, row.y + 5);
             else if (tracked.isValid()) context.item(tracked.getStack(), tableX + 4, row.y + 5);
             String name = tracked == null ? catalogNames.get(row.catalogItem) : tracked.getDisplayName();
+            if (showingMaterials()) {
+                int nameX = tableX + 24;
+                int right = tableX + tableWidth - 8;
+                if (tracked.pinned) {
+                    context.text(font, "\u2605", right - font.width("\u2605"), row.y + 8, UiTheme.ACCENT, false);
+                    right -= font.width("\u2605") + 6;
+                }
+                String missing = RenderUtils.shortenText(font, row.missing, Math.max(1, (right - nameX) / 2));
+                int quantityX = right - font.width(missing);
+                context.text(font, RenderUtils.shortenText(font, name, Math.max(0, quantityX - nameX - 8)),
+                        nameX, row.y + 8, UiTheme.TEXT, false);
+                context.text(font, missing, quantityX, row.y + 8, UiTheme.TEXT, false);
+                continue;
+            }
             String target = tracked == null ? "" : Integer.toString(tracked.targetCount);
             int targetStart = stockX - 8 - font.width(target);
             int nameWidth = tracked == null ? tableWidth - 28 - catalogStatusWidth : targetStart - tableX - 28;
@@ -753,12 +879,24 @@ public class EditScreen extends EditorInputScreen {
         }
         if (styleContentHeight > styleHeight && !scrollWidgets.isEmpty()) RenderUtils.drawStyledScrollbar(context,
                 styleX + styleWidth - 5, styleTop, styleHeight, styleContentHeight, styleScroll);
-        if (!catalog && !detail && !fullPreview) {
-            int w = (contentWidth - 8) / 3;
-            int x = left + (tab.equals("hud") ? 2 * (w + 4) : 0);
-            context.fill(x, contentTop - 7, x + w, contentTop - 5, UiTheme.ACCENT);
+        AbstractWidget selectedTab = controls.get("tab." + tab);
+        if (selectedTab != null) {
+            int x = selectedTab.getX();
+            context.fill(x, contentTop - 7, x + selectedTab.getWidth(), contentTop - 5, UiTheme.ACCENT);
         }
         showInvalidFieldTooltip(context, mouseX, mouseY);
+    }
+
+    @Override protected boolean editorRightClicked(double x, double y) {
+        if (!showingMaterials() || x < tableX || x >= tableX + tableWidth || y < rowTop || y >= footerY - 26) return false;
+        for (int i = 0; i < rows.size(); i++) {
+            Button row = rowButtons.get(i);
+            if (y >= row.getY() && y < row.getY() + row.getHeight()) {
+                openMaterial(rows.get(i).tracked);
+                return true;
+            }
+        }
+        return false;
     }
 
     @Override public boolean mouseScrolled(double x, double y, double horizontal, double vertical) {
@@ -775,7 +913,7 @@ public class EditScreen extends EditorInputScreen {
             return true;
         }
         if (!rows.isEmpty() && x >= tableX && x < tableX + tableWidth && y >= rowTop && y < footerY - 28 && vertical != 0) {
-            ResourceViewState state = catalog ? catalogState : resources;
+            ResourceViewState state = rowView();
             state.page = Math.max(0, state.page + (vertical < 0 ? 1 : -1)); init(); return true;
         }
         return super.mouseScrolled(x, y, horizontal, vertical);

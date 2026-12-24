@@ -6,7 +6,7 @@ def remapped = [
         'mc1210', 'mc1211', 'mc1212', 'mc1213', 'mc1214', 'mc1215',
         'mc1216', 'mc1217', 'mc1218', 'mc1219', 'mc12110', 'mc12111'
 ]
-def named = ['mc261', 'mc262', 'mc263']
+def named = ['mc261', 'mc262', 'mc263', 'mc264', 'mc2641']
 def mixinConfigs = (remapped + named).collect { "resourcetracker.${it}.quickadd.mixins.json".toString() }
 def generatedMetadata = layout.buildDirectory.file('generated/resources/universal/fabric.mod.json')
 
@@ -32,7 +32,7 @@ def contents = { Project source, String taskName ->
 
 tasks.register('universalJar', Jar) {
     group = 'build'
-    description = 'Assemble the exact-version ResourceTracker payloads into one JAR'
+    description = 'Assemble the exact-version Resource Tracker payloads into one JAR'
     archiveBaseName = 'resourcetracker'
     archiveVersion = rootProject.version.toString()
     archiveClassifier = 'universal'

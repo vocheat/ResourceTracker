@@ -240,9 +240,8 @@ public class TrackerConfig {
         public Progress progress() {
             int completed = 0;
             int total = 0;
-            List<TrackedItem> displayed = displayItems();
-            if (displayed == null) return new Progress(0, 0);
-            for (TrackedItem item : displayed) {
+            // The overview counts finished targets even when the HUD shows ingredients.
+            for (TrackedItem item : items) {
                 if (item == null || !item.isValid()) continue;
                 total++;
                 if (item.isCompleted()) completed++;

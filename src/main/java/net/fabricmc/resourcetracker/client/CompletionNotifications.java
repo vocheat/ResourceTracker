@@ -1,6 +1,7 @@
 package net.fabricmc.resourcetracker.client;
 
 import net.fabricmc.resourcetracker.config.TrackerConfig;
+import net.fabricmc.resourcetracker.client.gui.GatheringUi;
 import net.fabricmc.resourcetracker.model.CompletionTracker;
 import net.minecraft.client.Minecraft;
 import net.minecraft.network.chat.Component;
@@ -10,6 +11,7 @@ import java.util.ArrayList;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /** Runs after the tick inventory update, including when the global HUD is hidden. */
 public final class CompletionNotifications {
@@ -24,21 +26,32 @@ public final class CompletionNotifications {
         TRACKERS.keySet().removeIf(list -> !config.lists.contains(list));
         List<TrackerConfig.TrackingList> finishedLists = new ArrayList<>();
         List<Component> finishedResources = new ArrayList<>();
+        List<Component> readyLists = new ArrayList<>();
         for (var list : config.lists) {
             var tracker = TRACKERS.computeIfAbsent(list, ignored -> new CompletionTracker());
             var source = observe(tracker, "items", list.items);
-            CompletionTracker.Changes raw;
-            if (list.rawPlanValid) raw = observe(tracker, "raw", list.getRawItems());
-            else { tracker.forget("raw"); raw = new CompletionTracker.Changes(false, List.of()); }
-            var changes = list.hudRaw ? raw : source;
+            boolean ready = false;
+            CompletionTracker.Changes raw = null;
+            if (list.rawPlanValid) {
+                raw = observe(tracker, "raw", list.getRawItems());
+                ready = tracker.observe("ready", List.of(
+                        new CompletionTracker.Goal("ready", GatheringUi.ready(list)))).listCompleted();
+            } else {
+                tracker.forget("raw");
+                tracker.forget("ready");
+            }
             if (!list.isVisible) continue;
-            if (config.notifyLists && changes.listCompleted()) finishedLists.add(list);
-            else if (config.notifyResources) {
-                var items = list.displayItems();
-                for (String key : changes.resources()) {
-                    int index = Integer.parseInt(key.substring(key.lastIndexOf('#') + 1));
-                    if (index < items.size()) finishedResources.add(Component.translatable(
-                            "gui.resourcetracker.notifications.resource", items.get(index).getDisplayName(), list.name));
+            if (config.notifyLists && source.listCompleted()) finishedLists.add(list);
+            else if (list.hudRaw && config.notifyLists && ready)
+                readyLists.add(Component.literal(list.name + " · ").append(GatheringUi.summary(list)));
+            else if (config.notifyResources && (!list.hudRaw || raw != null)) {
+                var changes = list.hudRaw ? raw : source;
+                if (!changes.resources().isEmpty()) {
+                    var completed = Set.copyOf(changes.resources());
+                    for (var item : list.displayItems()) {
+                        if (completed.contains(item.itemId)) finishedResources.add(Component.translatable(
+                                "gui.resourcetracker.notifications.resource", item.getDisplayName(), list.name));
+                    }
                 }
             }
         }
@@ -46,7 +59,14 @@ public final class CompletionNotifications {
         if (!finishedLists.isEmpty()) message = finishedLists.size() == 1
                 ? Component.translatable("gui.resourcetracker.notifications.list", finishedLists.getFirst().name)
                 : Component.translatable("gui.resourcetracker.notifications.lists", finishedLists.size());
-        else if (!finishedResources.isEmpty()) message = finishedResources.size() == 1 ? finishedResources.getFirst()
+        else if (!readyLists.isEmpty()) {
+            var combined = Component.empty();
+            for (int i = 0; i < readyLists.size(); i++) {
+                if (i > 0) combined.append(" · ");
+                combined.append(readyLists.get(i));
+            }
+            message = combined;
+        } else if (!finishedResources.isEmpty()) message = finishedResources.size() == 1 ? finishedResources.getFirst()
                 : Component.translatable("gui.resourcetracker.notifications.resources", finishedResources.size());
         else return;
         net.fabricmc.resourcetracker.compat.VersionCompat.showCompletionMessage(client, message);
@@ -59,9 +79,8 @@ public final class CompletionNotifications {
     private static CompletionTracker.Changes observe(CompletionTracker tracker, String mode,
                                                     List<TrackerConfig.TrackedItem> items) {
         List<CompletionTracker.Goal> goals = new ArrayList<>();
-        for (int i = 0; i < items.size(); i++) {
-            var item = items.get(i);
-            if (item.isValid()) goals.add(new CompletionTracker.Goal(item.itemId + '#' + i, item.isCompleted()));
+        for (var item : items) {
+            if (item.isValid()) goals.add(new CompletionTracker.Goal(item.itemId, item.isCompleted()));
         }
         return tracker.observe(mode, goals);
     }

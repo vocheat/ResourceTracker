@@ -7,6 +7,7 @@ import net.fabricmc.resourcetracker.model.InventorySnapshot;
 import net.fabricmc.resourcetracker.util.InventoryUtils;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.item.Item;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -97,7 +98,7 @@ public final class CraftingRuntime {
                 goals.merge(item.itemId, (long) item.targetCount, Math::addExact);
             }
             CraftingPlan.Result result = ready
-                    ? CraftingPlan.calculate(recipes, goals, Set.of(), stock, list.recipeChoices,
+                    ? CraftingPlan.gather(recipes, goals, stock, list.recipeChoices,
                             list.ingredientChoices, list.terminalItems, list.includeSmelting, list.woodType)
                     : unavailable("gui.resourcetracker.raw.loading");
             List<TrackerConfig.TrackedItem> raw = new ArrayList<>();
@@ -105,12 +106,14 @@ public final class CraftingRuntime {
             boolean valid = result.valid();
             if (valid) {
                 for (CraftingPlan.Leaf leaf : result.leaves().values()) {
-                    if (leaf.required() > Integer.MAX_VALUE || !VersionCompat.isValidItemId(leaf.itemId())) {
+                    if (leaf.required() > Integer.MAX_VALUE || leaf.alternatives().stream().noneMatch(VersionCompat::isValidItemId)) {
                         diagnostics.add(Component.translatable("gui.resourcetracker.raw.unsupported", leaf.itemId()).getString());
                         valid = false;
                         break;
                     }
-                    TrackerConfig.TrackedItem item = new TrackerConfig.TrackedItem(leaf.itemId(), (int) leaf.required());
+                    TrackerConfig.TrackedItem item = leaf.alternatives().size() > 1
+                            ? new MaterialGroup(leaf, result.uses().get(leaf.itemId()))
+                            : new TrackerConfig.TrackedItem(leaf.itemId(), (int) leaf.required());
                     item.cachedCount = (int) Math.min(Integer.MAX_VALUE, leaf.available());
                     TrackerConfig.RawState state = list.rawState.get(leaf.itemId());
                     if (state != null) {
@@ -140,6 +143,36 @@ public final class CraftingRuntime {
         }
         invalidated = false;
         if (changed) HudRenderCache.clear();
+    }
+
+    /** Only the stable group key enters annotation metadata. Registry lookups use real item ids. */
+    public static final class MaterialGroup extends TrackerConfig.TrackedItem {
+        public final List<String> members;
+        private final Item icon;
+        private final String name;
+
+        MaterialGroup(CraftingPlan.Leaf leaf, List<CraftingPlan.Use> uses) {
+            super(leaf.itemId(), (int) leaf.required());
+            members = leaf.alternatives().stream().filter(VersionCompat::isValidItemId).toList();
+            icon = VersionCompat.getItem(members.getFirst());
+            String tag = uses.stream().map(CraftingPlan.Use::ingredient)
+                    .filter(slot -> slot.tag() != null && leaf.alternatives().equals(slot.options()))
+                    .map(RecipeIndex.Ingredient::tag).findFirst().orElse("");
+            String label = switch (tag) {
+                case "minecraft:planks" -> "any_planks";
+                case "minecraft:wool" -> "any_wool";
+                case "minecraft:logs" -> "any_logs";
+                default -> null;
+            };
+            name = label != null ? Component.translatable("gui.resourcetracker.raw." + label).getString()
+                    : members.stream().limit(2).map(VersionCompat::getItem).map(VersionCompat::getItemName)
+                            .collect(java.util.stream.Collectors.joining(" / "))
+                            + (members.size() > 2 ? " +" + (members.size() - 2) : "");
+        }
+
+        @Override public Item getItem() { return icon; }
+        @Override public boolean isValid() { return icon != null; }
+        @Override public String getDisplayName() { return name; }
     }
 
     private static String signature(TrackerConfig.TrackingList list) {

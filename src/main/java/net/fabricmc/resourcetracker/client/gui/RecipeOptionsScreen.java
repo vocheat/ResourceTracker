@@ -143,20 +143,28 @@ public final class RecipeOptionsScreen extends PagedDataScreen {
                 choices.addAll(ingredient.options().stream().filter(VersionCompat::isValidItemId).toList());
                 open(new ChoiceScreen<>(this, Component.translatable("gui.resourcetracker.recipe.ingredient_title", number), choices, current,
                         id -> id == null ? Component.translatable("gui.resourcetracker.recipe.general") : Component.literal(itemName(id)), id -> {
-                            TrackerHistory.record(list);
-                            if (id == null) list.ingredientChoices.remove(ingredient.key());
-                            else {
-                                list.recipeChoices.put(itemId, selected.id());
-                                list.ingredientChoices.put(ingredient.key(), id);
-                            }
-                            list.terminalItems.remove(itemId);
-                            changed();
+                            setIngredient(list, selected, ingredient, id);
+                            init();
                         }));
             }));
-            addText(summaryRows, Component.translatable("gui.resourcetracker.recipe.ingredient_effective", ingredientSummary(ingredient), ingredient.count()));
+            addText(summaryRows, Component.translatable("gui.resourcetracker.recipe.ingredient_effective", ingredientSummary(list, ingredient), ingredient.count()));
             addText(summaryRows, Component.translatable("gui.resourcetracker.recipe.source", ingredientSource(ingredient)));
         }
         rows.addAll(summaryRows);
+    }
+
+    static void setIngredient(TrackerConfig.TrackingList list, RecipeIndex.Recipe route,
+                              RecipeIndex.Ingredient ingredient, String id) {
+        if (java.util.Objects.equals(list.ingredientChoices.get(ingredient.key()), id)
+                && !list.terminalItems.contains(route.output())) return;
+        TrackerHistory.record(list);
+        if (id == null) list.ingredientChoices.remove(ingredient.key());
+        else {
+            list.recipeChoices.put(route.output(), route.id());
+            list.ingredientChoices.put(ingredient.key(), id);
+        }
+        list.terminalItems.remove(route.output());
+        ResourceTrackerClient.invalidateTargetItemCache();
     }
 
     private static Component collectName(boolean ready) {
@@ -175,7 +183,7 @@ public final class RecipeOptionsScreen extends PagedDataScreen {
             return Component.translatable("gui.resourcetracker.recipe.source_wood");
         return Component.translatable("gui.resourcetracker.recipe.automatic");
     }
-    private Component ingredientSummary(RecipeIndex.Ingredient ingredient) {
+    private static Component ingredientSummary(TrackerConfig.TrackingList list, RecipeIndex.Ingredient ingredient) {
         String explicit = list.ingredientChoices.get(ingredient.key());
         if (explicit != null && ingredient.options().contains(explicit)) return Component.literal(itemName(explicit));
         List<String> options = ingredient.options();
@@ -187,9 +195,12 @@ public final class RecipeOptionsScreen extends PagedDataScreen {
                 : Component.translatable("gui.resourcetracker.recipe.compatible_ingredient", options.size());
     }
     private Component recipeDescription(RecipeIndex.Recipe recipe) {
+        return recipeDescription(list, recipe);
+    }
+    static Component recipeDescription(TrackerConfig.TrackingList list, RecipeIndex.Recipe recipe) {
         Map<String, Long> ingredients = new LinkedHashMap<>();
         for (RecipeIndex.Ingredient ingredient : recipe.ingredients())
-            ingredients.merge(ingredientSummary(ingredient).getString(), ingredient.count(), Long::sum);
+            ingredients.merge(ingredientSummary(list, ingredient).getString(), ingredient.count(), Long::sum);
         String inputs = ingredients.entrySet().stream().map(entry -> entry.getKey() + " × " + entry.getValue())
                 .collect(java.util.stream.Collectors.joining(", "));
         String method = switch (recipe.kind()) {
@@ -199,6 +210,6 @@ public final class RecipeOptionsScreen extends PagedDataScreen {
         return Component.translatable("gui.resourcetracker.recipe.summary", Component.translatable("gui.resourcetracker.recipe.method." + method),
                 inputs, itemName(recipe.output()), recipe.outputCount());
     }
-    private String itemName(String id) { return new TrackerConfig.TrackedItem(id, 1).getDisplayName(); }
+    private static String itemName(String id) { return new TrackerConfig.TrackedItem(id, 1).getDisplayName(); }
     @Override public void tick() { super.tick(); if (displayedPlan != CraftingRuntime.plan(list)) init(); }
 }

@@ -1,6 +1,7 @@
 package net.fabricmc.resourcetracker.client.render;
 
 import net.fabricmc.resourcetracker.client.gui.UiTheme;
+import net.fabricmc.resourcetracker.client.gui.GatheringUi;
 import net.fabricmc.resourcetracker.config.TrackerConfig;
 import net.fabricmc.resourcetracker.util.RenderUtils;
 import net.fabricmc.resourcetracker.util.PngIcons;
@@ -45,7 +46,8 @@ public final class HudRenderCache {
         int iconOffset = list.showIcons ? 22 : 0;
         List<TrackerConfig.TrackedItem> items = new ArrayList<>();
         if (list.displayItems() != null) {
-            for (TrackerConfig.TrackedItem item : list.displayItems()) if (item != null && item.isValid()) items.add(item);
+            for (TrackerConfig.TrackedItem item : list.displayItems())
+                if (item != null && item.isValid() && (!list.hudRaw || !item.isCompleted())) items.add(item);
         }
         HudSelection.Selection<TrackerConfig.TrackedItem> selection = HudSelection.select(items,
                 list.hideCompleted, list.sortRemaining, list.maxVisibleRows);
@@ -57,7 +59,7 @@ public final class HudRenderCache {
             String name = RenderUtils.shortenText(font, item.getDisplayName(), MAX_NAME_WIDTH);
             String count = item.isManuallyCollected()
                     ? Component.translatable("gui.resourcetracker.collected").getString()
-                    : list.showRemaining && !done ? needPrefix + formatCount(list, item, item.remaining())
+                    : (list.hudRaw || list.showRemaining) && !done ? needPrefix + formatCount(list, item, item.remaining())
                     : formatCount(list, item, item.cachedCount) + " / " + formatCount(list, item, item.targetCount);
             int countWidth = font.width(count) + (done ? PngIcons.SMALL_CHECK_ADVANCE : 0);
             int entryWidth = list.showIcons ? iconOffset + Math.max(font.width(name), countWidth)
@@ -65,11 +67,10 @@ public final class HudRenderCache {
             contentWidth = Math.max(contentWidth, entryWidth);
             texts.add(new ItemText(name, count, done));
         }
-        String summary = selection.total() == 0 ? "" : completed + " / " + selection.total();
+        String summary = list.hudRaw ? GatheringUi.summary(list).getString()
+                : selection.total() == 0 ? "" : completed + " / " + selection.total();
         if (selection.hiddenByLimit() > 0) summary += " · "
                 + Component.translatable("gui.resourcetracker.hud.more", selection.hiddenByLimit()).getString();
-        if (list.hudRaw && selection.total() == 0) summary = Component.translatable(list.rawPlanValid
-                ? "gui.resourcetracker.overlay.done" : "gui.resourcetracker.raw.unavailable").getString();
         int[] layout = RenderUtils.calculateColumnLayout(list, items.size(), guiScaledHeight, HEADER_HEIGHT, PADDING, rowHeight);
         int columns = layout[0], itemsPerColumn = layout[1];
         int columnWidth = contentWidth + PADDING * 2;

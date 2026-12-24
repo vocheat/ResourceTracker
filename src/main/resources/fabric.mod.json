@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "resourcetracker",
   "version": "${version}",
-  "name": "ResourceTracker",
+  "name": "Resource Tracker",
   "description": "Mod that helps you to track your items",
   "authors": [],
   "contact": {},

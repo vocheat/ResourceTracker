@@ -29,9 +29,16 @@ public final class CraftingPlan {
 
     private CraftingPlan() { }
 
-    public record Leaf(String itemId, long required, long available) {
+    public record Leaf(String itemId, long required, long available, List<String> alternatives) {
+        public Leaf { alternatives = List.copyOf(alternatives); }
+        public Leaf(String itemId, long required, long available) {
+            this(itemId, required, available, List.of(itemId));
+        }
         public long remaining() { return required - available; }
     }
+
+    /** Link a displayed requirement to the actual recipe slot, including intermediate items. */
+    public record Use(RecipeIndex.Recipe recipe, RecipeIndex.Ingredient ingredient) { }
 
     public record Option(String itemId, List<RecipeIndex.Recipe> recipes,
                          String selectedRecipeId, boolean stopped, boolean defaultStopped) {
@@ -39,12 +46,22 @@ public final class CraftingPlan {
     }
 
     public record Result(Map<String, Leaf> leaves, List<Option> options, List<String> diagnostics,
-                         Map<String, Long> leftovers, boolean valid) {
+                         Map<String, Long> leftovers, boolean valid, Map<String, List<Use>> uses,
+                         Set<String> methods) {
+        public Result(Map<String, Leaf> leaves, List<Option> options, List<String> diagnostics,
+                      Map<String, Long> leftovers, boolean valid) {
+            this(leaves, options, diagnostics, leftovers, valid, Map.of(), Set.of());
+        }
+
         public Result {
             leaves = Collections.unmodifiableMap(new LinkedHashMap<>(leaves));
             options = List.copyOf(options);
             diagnostics = List.copyOf(diagnostics);
             leftovers = Collections.unmodifiableMap(new TreeMap<>(leftovers));
+            Map<String, List<Use>> links = new LinkedHashMap<>();
+            uses.forEach((id, linksForItem) -> links.put(id, List.copyOf(linksForItem)));
+            uses = Collections.unmodifiableMap(links);
+            methods = Collections.unmodifiableSet(new LinkedHashSet<>(methods));
         }
     }
 
@@ -64,7 +81,20 @@ public final class CraftingPlan {
                                    Map<String, Long> stock, Map<String, String> recipeChoices,
                                    Map<String, String> ingredientChoices, Set<String> stops, boolean includeSmelting,
                                    WoodType woodType) {
-        Planner planner = new Planner(index, recipeChoices, ingredientChoices, stops, includeSmelting, woodType);
+        return run(new Planner(index, recipeChoices, ingredientChoices, stops, includeSmelting, woodType, false),
+                goals, manuallyDone, stock);
+    }
+
+    /** Live shopping view. A flexible recipe slot stays flexible even with an empty inventory. */
+    public static Result gather(RecipeIndex index, Map<String, Long> goals, Map<String, Long> stock,
+                                Map<String, String> recipeChoices, Map<String, String> ingredientChoices,
+                                Set<String> stops, boolean includeSmelting, WoodType woodType) {
+        return run(new Planner(index, recipeChoices, ingredientChoices, stops, includeSmelting, woodType, true),
+                goals, Set.of(), stock);
+    }
+
+    private static Result run(Planner planner, Map<String, Long> goals, Set<String> manuallyDone,
+                              Map<String, Long> stock) {
         try {
             return planner.calculate(goals, manuallyDone, stock);
         } catch (ArithmeticException exception) {
@@ -80,9 +110,13 @@ public final class CraftingPlan {
         private final Map<String, String> ingredientChoices;
         private final Set<String> stops;
         private final boolean includeSmelting;
+        private final boolean gathering;
+        private final Map<String, List<Use>> uses = new LinkedHashMap<>();
+        private final Set<String> methods = new LinkedHashSet<>();
         private final WoodType woodType;
         private final List<String> diagnostics;
         private final Map<String, Option> options = new LinkedHashMap<>();
+        private final Map<String, Long> craftedStockLeaves = new TreeMap<>();
         private final Map<String, RecipeIndex.Recipe> selected = new HashMap<>();
         private final Map<String, Map<String, Long>> ingredients = new HashMap<>();
         private final Map<String, List<ResolvedIngredient>> resolvedIngredients = new HashMap<>();
@@ -94,12 +128,14 @@ public final class CraftingPlan {
         private Map<String, Long> demandHints = Map.of();
 
         Planner(RecipeIndex index, Map<String, String> recipeChoices,
-                Map<String, String> ingredientChoices, Set<String> stops, boolean includeSmelting, WoodType woodType) {
+                Map<String, String> ingredientChoices, Set<String> stops, boolean includeSmelting,
+                WoodType woodType, boolean gathering) {
             this.index = index;
             this.recipeChoices = recipeChoices;
             this.ingredientChoices = ingredientChoices;
             this.stops = stops;
             this.includeSmelting = includeSmelting;
+            this.gathering = gathering;
             this.woodType = woodType == null ? WoodType.AUTO : woodType;
             this.diagnostics = new ArrayList<>(index.diagnostics());
         }
@@ -142,7 +178,7 @@ public final class CraftingPlan {
             selectRoutes(demands, reserved, inventory);
             Map<String, Leaf> leaves = new TreeMap<>();
             Map<String, Long> leftovers = new HashMap<>();
-            Map<String, Long> craftedStockLeaves = new TreeMap<>();
+            Map<List<String>, Long> flexible = new LinkedHashMap<>();
             for (String item : order) {
                 long demand = demands.getOrDefault(item, 0L);
                 if (demand == 0) continue;
@@ -170,8 +206,18 @@ public final class CraftingPlan {
                     long batches = batches(needed, yield);
                     long output = Math.multiplyExact(batches, yield);
                     add(leftovers, item, output - needed);
+                    if (gathering) methods.add(recipe.kind());
                     for (ResolvedIngredient ingredient : resolvedIngredients.get(item)) {
                         long count = Math.multiplyExact(batches, ingredient.count());
+                        if (gathering) {
+                            boolean grouped = ingredient.grouped();
+                            String id = grouped ? groupId(ingredient.alternatives()) : ingredient.chosen();
+                            uses.computeIfAbsent(id, ignored -> new ArrayList<>()).add(new Use(recipe, ingredient.slot()));
+                            if (grouped) {
+                                flexible.merge(ingredient.alternatives(), count, Math::addExact);
+                                continue;
+                            }
+                        }
                         // Reserve selected inputs immediately, before another producer can use
                         // them as interchangeable alternatives. Keep their full demand and held
                         // quantity on the child so raw required/available totals stay meaningful.
@@ -200,8 +246,7 @@ public final class CraftingPlan {
                             for (String alternative : ingredient.alternatives()) {
                                 if (unfilled == 0) break;
                                 if (alternative.equals(ingredient.chosen())) continue;
-                                long consumed = craftAvailable(alternative, unfilled, item, inventory,
-                                        leftovers, craftedStockLeaves);
+                                long consumed = craftAvailable(alternative, unfilled, item, inventory, leftovers);
                                 count -= consumed;
                                 unfilled -= consumed;
                                 String returned = remainder(alternative);
@@ -214,10 +259,79 @@ public final class CraftingPlan {
                     }
                 }
             }
+            if (gathering) supplyShoppingList(leaves, flexible, inventory, leftovers);
             craftedStockLeaves.forEach((item, count) -> leaves.merge(item, new Leaf(item, count, count),
                     (first, second) -> new Leaf(item, Math.addExact(first.required(), second.required()),
                             Math.addExact(first.available(), second.available()))));
-            return new Result(leaves, new ArrayList<>(options.values()), diagnostics, leftovers, true);
+            return new Result(leaves, new ArrayList<>(options.values()), diagnostics, leftovers, true, uses, methods);
+        }
+
+        private static String groupId(List<String> options) {
+            // Persist annotations by the compatible set, never by whichever stack happened to be held.
+            if (options.size() == 1) return options.getFirst();
+            return "any:" + String.join("|", options);
+        }
+
+        /** All fixed goals and their inputs have already claimed stock and emitted batch surplus. */
+        private void supplyShoppingList(Map<String, Leaf> leaves, Map<List<String>, Long> flexible,
+                                        Map<String, Long> inventory, Map<String, Long> leftovers) {
+            List<List<String>> groups = new ArrayList<>(flexible.keySet());
+            groups.sort(Comparator.comparingInt(List::size));
+            Map<List<String>, Long> missing = new LinkedHashMap<>();
+            // Spend actual items on the most restrictive recipes before converting any of them.
+            for (List<String> choices : groups) {
+                long wanted = flexible.get(choices);
+                for (String id : choices) {
+                    long held = take(inventory, id, wanted);
+                    long supplied = held + take(leftovers, id, wanted - held);
+                    wanted -= supplied;
+                    String returned = remainder(id);
+                    if (returned != null) add(leftovers, returned, supplied);
+                    if (wanted == 0) break;
+                }
+                missing.put(choices, wanted);
+            }
+            // Keep the shopping unit (ingot, wool, leather, etc.) while crediting complete
+            // batches from materials on hand. Explicitly collecting finished goods wins.
+            leaves.replaceAll((id, leaf) -> {
+                if (!naturalBase(id) || leaf.remaining() == 0 || stops.contains(id)) return leaf;
+                long made = baseFromStock(id, leaf.remaining(), inventory, leftovers);
+                return made == 0 ? leaf : new Leaf(id, leaf.required(), leaf.available() + made);
+            });
+            for (List<String> choices : groups) {
+                String id = groupId(choices);
+                String consumer = uses.get(id).getFirst().recipe().output();
+                long required = flexible.get(choices);
+                long wanted = missing.get(choices);
+                for (String option : choices) {
+                    if (wanted == 0) break;
+                    // Earlier conversions can have produced reusable surplus after the direct pass.
+                    wanted -= take(leftovers, option, wanted);
+                    if (wanted == 0) break;
+                    if (naturalBase(option) && !stops.contains(option)
+                            && !recipeChoices.containsKey(option)) {
+                        wanted -= baseFromStock(option, wanted, inventory, leftovers);
+                    } else {
+                        wanted -= craftAvailable(option, wanted, consumer, inventory, leftovers);
+                    }
+                }
+                leaves.merge(id, new Leaf(id, required, required - wanted, choices),
+                        (a, b) -> new Leaf(id, Math.addExact(a.required(), b.required()),
+                                Math.addExact(a.available(), b.available()), choices));
+            }
+        }
+
+        private long baseFromStock(String output, long demand, Map<String, Long> inventory,
+                                   Map<String, Long> leftovers) {
+            long remaining = demand;
+            for (RecipeIndex.Recipe recipe : index.recipesFor(output)) {
+                if (recipe.ingredients().stream().anyMatch(input -> effectiveOptions(input).stream()
+                        .noneMatch(id -> inventory.getOrDefault(id, 0L) > 0 || leftovers.getOrDefault(id, 0L) > 0)))
+                    continue;
+                remaining -= tryStockRecipe(recipe, remaining, Set.of(), inventory, leftovers);
+                if (remaining == 0) break;
+            }
+            return demand - remaining;
         }
 
         private void selectRoutes(Map<String, Long> demands, Map<String, Long> reserved, Map<String, Long> inventory) {
@@ -247,6 +361,7 @@ public final class CraftingPlan {
                 needed -= Math.min(needed, Math.max(0, seed - held));
                 long batches = batches(needed, recipe.outputCount() - seed);
                 for (ResolvedIngredient ingredient : resolvedIngredients.get(item)) {
+                    if (gathering && ingredient.grouped()) continue;
                     add(demands, ingredient.chosen(), Math.multiplyExact(batches, ingredient.count()));
                 }
             }
@@ -262,6 +377,7 @@ public final class CraftingPlan {
             // return does not itself have to be obtained before the producing recipe can run.
             for (var entry : new TreeMap<>(resolvedIngredients).entrySet()) {
                 for (ResolvedIngredient ingredient : entry.getValue()) {
+                    if (gathering && ingredient.grouped()) continue;
                     for (String candidate : ingredient.automatic() ? ingredient.alternatives() : List.of(ingredient.chosen())) {
                         String returned = remainder(candidate);
                         if (returned != null && edges.containsKey(returned)
@@ -276,7 +392,7 @@ public final class CraftingPlan {
             // existing dependency: a consumer cannot borrow surplus from its own future inputs.
             for (var entry : new TreeMap<>(resolvedIngredients).entrySet()) {
                 for (ResolvedIngredient ingredient : entry.getValue()) {
-                    if (!ingredient.automatic()) continue;
+                    if (!ingredient.automatic() || gathering && ingredient.grouped()) continue;
                     for (String alternative : ingredient.alternatives()) {
                         if (selected.containsKey(alternative)
                                 && !reaches(edges, entry.getKey(), alternative, new HashSet<>())) {
@@ -354,8 +470,27 @@ public final class CraftingPlan {
                         chosen = null;
                     }
                     boolean automatic = chosen == null;
+                    List<String> alternatives = effectiveOptions(ingredient);
+                    if (gathering && automatic && requested == null && cooking(recipe)
+                            && recipe.outputCount() == 1 && ingredient.count() == 1) {
+                        // Different ores can be cooked in separate batches of the same product.
+                        // A user-selected recipe always retains its exact inputs.
+                        alternatives = automaticChoices.stream().filter(Planner::cooking)
+                                .filter(route -> route.outputCount() == 1 && route.ingredients().size() == 1
+                                        && route.ingredients().getFirst().count() == 1)
+                                .flatMap(route -> effectiveOptions(route.ingredients().getFirst()).stream())
+                                .distinct().toList();
+                    }
+                    // An explicit substitution keeps the same unit as the group. Choosing oak
+                    // planks should show missing oak planks while still crediting logs on hand.
+                    boolean keepMaterial = ingredient.options().size() > 1 && alternatives.size() == 1
+                            && !recipeChoices.containsKey(alternatives.getFirst());
+                    if (gathering && (alternatives.size() > 1 || keepMaterial)) {
+                        resolved.add(new ResolvedIngredient(alternatives.getFirst(), alternatives, ingredient, automatic, true));
+                        continue;
+                    }
                     if (automatic) chosen = preferredIngredient(ingredient, Math.multiplyExact(batches, ingredient.count()));
-                    resolved.add(new ResolvedIngredient(chosen, effectiveOptions(ingredient), ingredient.count(), automatic));
+                    resolved.add(new ResolvedIngredient(chosen, alternatives, ingredient, automatic, false));
                     add(selectedIngredients, chosen, ingredient.count());
                 }
                 ingredients.put(item, selectedIngredients);
@@ -370,13 +505,17 @@ public final class CraftingPlan {
             order.add(item);
         }
 
-        private record ResolvedIngredient(String chosen, List<String> alternatives, long count, boolean automatic) { }
+        private record ResolvedIngredient(String chosen, List<String> alternatives,
+                                          RecipeIndex.Ingredient slot, boolean automatic, boolean grouped) {
+            long count() { return slot.count(); }
+        }
 
         private static final class StockCraft {
             final Map<String, Long> inventory;
             final Map<String, Long> leftovers;
             final Map<String, Long> rawUsed = new TreeMap<>();
             final Map<String, Option> usedOptions = new LinkedHashMap<>();
+            final Set<String> methods = new LinkedHashSet<>();
 
             StockCraft(Map<String, Long> inventory, Map<String, Long> leftovers) {
                 this.inventory = new HashMap<>(inventory);
@@ -386,11 +525,17 @@ public final class CraftingPlan {
 
         /** Craft only fully supplied batches; failed trials never touch the allocation ledger. */
         private long craftAvailable(String item, long wanted, String consumer, Map<String, Long> inventory,
-                                    Map<String, Long> leftovers, Map<String, Long> rawUsed) {
+                                    Map<String, Long> leftovers) {
             if (inventory.values().stream().noneMatch(count -> count > 0)
                     && leftovers.values().stream().noneMatch(count -> count > 0)) return 0;
             RecipeIndex.Recipe recipe = stockRecipe(item, wanted, inventory);
+            return tryStockRecipe(recipe, wanted, Set.of(consumer), inventory, leftovers);
+        }
+
+        private long tryStockRecipe(RecipeIndex.Recipe recipe, long wanted, Set<String> ancestors,
+                                    Map<String, Long> inventory, Map<String, Long> leftovers) {
             if (recipe == null || seedCount(recipe) > 0) return 0;
+            String item = recipe.output();
             long low = 0;
             long high = batches(wanted, recipe.outputCount());
             StockCraft best = null;
@@ -399,7 +544,7 @@ public final class CraftingPlan {
                 StockCraft trial = new StockCraft(inventory, leftovers);
                 boolean supplied;
                 try {
-                    supplied = produceStock(recipe, middle, trial, new HashSet<>(Set.of(consumer)));
+                    supplied = produceStock(recipe, middle, trial, new HashSet<>(ancestors));
                 } catch (ArithmeticException exception) {
                     supplied = false;
                 }
@@ -417,19 +562,24 @@ public final class CraftingPlan {
             inventory.putAll(best.inventory);
             leftovers.clear();
             leftovers.putAll(best.leftovers);
-            best.rawUsed.forEach((raw, count) -> add(rawUsed, raw, count));
+            if (gathering) methods.addAll(best.methods);
+            else best.rawUsed.forEach((raw, count) -> add(craftedStockLeaves, raw, count));
             best.usedOptions.forEach(options::putIfAbsent);
             return supplied;
+        }
+
+        private static boolean cooking(RecipeIndex.Recipe recipe) {
+            return switch (recipe.kind()) {
+                case "smelting", "blasting", "smoking", "campfire_cooking" -> true;
+                default -> false;
+            };
         }
 
         /** Automatic expansion of a collection boundary may only use cooking recipes. */
         private List<RecipeIndex.Recipe> automaticRecipes(String item, List<RecipeIndex.Recipe> choices) {
             if (!naturalBase(item)) return choices;
             if (!includeSmelting) return List.of();
-            return choices.stream().filter(recipe -> switch (recipe.kind()) {
-                case "smelting", "blasting", "smoking", "campfire_cooking" -> true;
-                default -> false;
-            }).toList();
+            return choices.stream().filter(Planner::cooking).toList();
         }
 
         private boolean defaultStopped(String item, List<RecipeIndex.Recipe> choices) {
@@ -456,7 +606,7 @@ public final class CraftingPlan {
             long recycled = take(trial.leftovers, item, wanted - held);
             if (held > 0 || recycled > 0) {
                 RecipeIndex.Recipe recipe = stockRecipe(item, wanted, trial.inventory);
-                if (held > 0 && recipe == null) add(trial.rawUsed, item, held);
+                if (!gathering && held > 0 && recipe == null) add(trial.rawUsed, item, held);
                 List<RecipeIndex.Recipe> choices = index.recipesFor(item);
                 boolean defaultStopped = defaultStopped(item, choices);
                 trial.usedOptions.putIfAbsent(item, new Option(item, choices,
@@ -482,6 +632,7 @@ public final class CraftingPlan {
         private boolean produceStock(RecipeIndex.Recipe recipe, long batches, StockCraft trial, Set<String> path) {
             if (!path.add(recipe.output())) return false;
             try {
+                if (gathering) trial.methods.add(recipe.kind());
                 trial.usedOptions.putIfAbsent(recipe.output(), new Option(recipe.output(), index.recipesFor(recipe.output()),
                         recipe.id(), false, defaultStopped(recipe.output(), index.recipesFor(recipe.output()))));
                 for (RecipeIndex.Ingredient ingredient : recipe.ingredients()) {
@@ -495,6 +646,10 @@ public final class CraftingPlan {
                         if (needed == 0) break;
                     }
                     if (needed > 0) {
+                        // A collection boundary may use the ingredients we hold, but must
+                        // not recursively invent a route through other processed materials.
+                        if (gathering && naturalBase(recipe.output()) && !recipeChoices.containsKey(recipe.output()))
+                            return false;
                         // The canonical ancestor keeps this a bounded stock conversion,
                         // rather than exploring combinations of recoloring/processing routes.
                         String candidate = candidates.stream().filter(item -> !path.contains(item)).findFirst().orElse(null);
@@ -509,19 +664,8 @@ public final class CraftingPlan {
         }
 
         private RecipeIndex.Recipe preferredRecipe(List<RecipeIndex.Recipe> choices, long demand) {
-            choices = preferredWoodRecipes(choices);
-            RecipeIndex.Recipe chosen = choices.getFirst();
-            if (choices.size() == 1 || preferenceInventory.isEmpty()) return chosen;
-            double bestCoverage = stockCoverage(chosen, demand);
-            for (int i = 1; i < choices.size(); i++) {
-                RecipeIndex.Recipe candidate = choices.get(i);
-                double coverage = stockCoverage(candidate, demand);
-                if (coverage > bestCoverage) {
-                    chosen = candidate;
-                    bestCoverage = coverage;
-                }
-            }
-            return chosen;
+            return RecipeEfficiency.choose(preferredWoodRecipes(choices), demand, this::effectiveOptions,
+                    recipe -> preferenceInventory.isEmpty() ? 0 : stockCoverage(recipe, demand));
         }
 
         private double stockCoverage(RecipeIndex.Recipe recipe, long demand) {
@@ -592,7 +736,8 @@ public final class CraftingPlan {
             RecipeIndex.Recipe best = automatic.getFirst();
             // Preserve the bounded canonical lookahead for other crafting routes. Cooking at a
             // new collection boundary must still recognize an on-hand ore instead of raw metal.
-            if (!naturalBase(item) || automatic.size() == 1) return best;
+            if (automatic.size() == 1) return best;
+            if (!naturalBase(item)) return RecipeEfficiency.choose(automatic, demand, this::effectiveOptions, ignored -> 0);
             double bestCoverage = -1;
             for (RecipeIndex.Recipe candidate : automatic) {
                 double coverage;

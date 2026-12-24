@@ -3,7 +3,6 @@ package net.fabricmc.resourcetracker.client;
 import net.fabricmc.resourcetracker.client.gui.QuickAddScreen;
 import net.fabricmc.resourcetracker.compat.VersionCompat;
 import net.fabricmc.resourcetracker.config.TrackerConfig;
-import net.fabricmc.resourcetracker.mixin.ContainerScreenAccessor;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.Screen;
@@ -30,9 +29,8 @@ public final class QuickAddController {
         Minecraft client = Minecraft.getInstance();
         if (client.player == null || client.level == null || !TrackerConfig.hasActiveContext()
                 || VersionCompat.currentScreen(client) != screen
-                || !(screen instanceof AbstractContainerScreen<?> container)
-                || !(screen instanceof ContainerScreenAccessor accessor)) return false;
-        Slot slot = accessor.resourcetracker$getHoveredSlot();
+                || !(screen instanceof AbstractContainerScreen<?> container)) return false;
+        Slot slot = HoveredSlotAccess.get(screen);
         // A tooltip/recipe overlay is not an inventory slot. Also reject inactive/phantom slots.
         if (slot == null || !slot.isActive() || slot.container == null
                 || !container.getMenu().slots.contains(slot)) return false;

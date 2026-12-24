@@ -23,6 +23,7 @@ public final class RegressionSuite {
         hud();
         metadata();
         CraftingRegression.main(new String[0]);
+        net.fabricmc.resourcetracker.crafting.RecipeEfficiencyRegression.main(new String[0]);
         net.fabricmc.resourcetracker.crafting.SmeltingRegression.main(new String[0]);
         net.fabricmc.resourcetracker.crafting.WoodPreferenceRegression.main(new String[0]);
         ImportRegressionTest.main(new String[]{"--minecraft"});

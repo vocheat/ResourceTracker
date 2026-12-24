@@ -46,8 +46,9 @@ public class ChoiceScreen<T> extends PagedDataScreen {
 
     @Override
     protected void init() {
-        if (compactActions) {
-            int groupHeight = 56 + 26 * values.size();
+        int groupHeight = 56 + 26 * values.size();
+        if (compactActions && groupHeight <= height - 8 && values.stream()
+                .allMatch(value -> font.width(displayName.apply(value)) <= Math.min(320, width - 24) - 8)) {
             int top = Math.max(4, (height - groupHeight) / 2);
             layout(top + 26, title, 320, top + 8);
             showPanel(top, top + groupHeight);

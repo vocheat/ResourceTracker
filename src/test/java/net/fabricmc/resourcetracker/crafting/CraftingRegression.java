@@ -180,6 +180,7 @@ public final class CraftingRegression {
         RecipeIndex vanilla = RecipeIndex.fromJson(resources);
         check(vanilla.diagnostics().isEmpty(), path + " diagnostics: " + vanilla.diagnostics());
         VanillaRecipeCatalogRegression.check(resources, vanilla);
+        GatheringRegression.check(vanilla);
         PlannerRoutingRegression.check(vanilla);
         checkVanillaQuantities(vanilla);
         leaf(plan(vanilla, Map.of("minecraft:oak_planks", 64L), Map.of("minecraft:oak_planks", 16L, "minecraft:oak_log", 5L)), "oak_log", 12, 5);
@@ -218,6 +219,10 @@ public final class CraftingRegression {
         for (String item : outputs) {
             var plan = plan(vanilla, Map.of(item, 65L), Map.of());
             check(plan.valid(), "valid default vanilla plan for " + item + ": " + plan.diagnostics());
+            var shopping = CraftingPlan.gather(vanilla, Map.of(item, 65L), Map.of(), Map.of(), Map.of(),
+                    Set.of(), false, net.fabricmc.resourcetracker.model.WoodType.AUTO);
+            check(shopping.valid() && shopping.leaves().values().stream().anyMatch(leaf -> leaf.remaining() > 0),
+                    "missing materials for vanilla item " + item + ": " + shopping.diagnostics());
             if (vanilla.recipesFor(item).size() > 1) {
                 for (RecipeIndex.Recipe recipe : vanilla.recipesFor(item)) {
                     Map<String, Long> stock = new LinkedHashMap<>();

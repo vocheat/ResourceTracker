@@ -6,7 +6,10 @@ Keep changes focused and verify the profile you touched before opening a pull re
 
 - Git
 - JDK 21 for Minecraft 1.21.x profiles
-- JDK 25 for Minecraft 26.1 and 26.2
+- JDK 25 for Minecraft 26.1 and newer
+- Gradle itself must run on JDK 25 for the 26.4 profiles and the universal
+  build: their Loom 1.19 requires it. The 1.21.x payloads still compile with a
+  JDK 21 toolchain.
 
 ## Setup
 
@@ -38,6 +41,9 @@ Use `-PprofileBuild=...`; do not use Gradle's old `-b` option.
 $env:JAVA_HOME = "C:\Program Files\Eclipse Adoptium\jdk-25.0.3.9-hotspot"
 .\gradlew.bat "-PprofileBuild=build-mc26.1.gradle" compileJava
 .\gradlew.bat "-PprofileBuild=build-mc26.2.gradle" compileJava
+.\gradlew.bat "-PprofileBuild=build-mc26.3.gradle" compileJava
+.\gradlew.bat "-PprofileBuild=build-mc26.4.gradle" compileJava
+.\gradlew.bat "-PprofileBuild=build-mc26.4.1.gradle" compileJava
 ```
 
 The historical grouped selectors remain aliases to their upper exact target:
@@ -51,8 +57,8 @@ The eight newly split exact 1.21.x profiles (`1.21.0`, `1.21.1`, `1.21.2`,
 `0.19.5`, the latest stable release listed by the official Fabric Maven
 metadata. Existing exact targets keep their compatible pins: `1.21.4`,
 `1.21.5`, and `1.21.8` use `0.16.14`; `1.21.11` uses `0.19.1`; `26.1`
-uses `0.18.6`; and `26.2` uses `0.19.3`. The exact profile lockfiles are the
-source of truth for these pins.
+uses `0.18.6`; `26.2` uses `0.19.3`; `26.3` uses `0.19.5`; and `26.4` and
+`26.4.1` use `0.20.1`. The exact profile lockfiles are the source of truth for these pins.
 
 ## Project structure
 

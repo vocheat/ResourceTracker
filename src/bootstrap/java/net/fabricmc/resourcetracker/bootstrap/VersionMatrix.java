@@ -20,6 +20,8 @@ public final class VersionMatrix {
             case "26.1" -> "mc261";
             case "26.2" -> "mc262";
             case "26.3" -> "mc263";
+            case "26.4" -> "mc264";
+            case "26.4.1" -> "mc2641";
             default -> throw new UnsupportedOperationException("Unsupported Minecraft version: " + version);
         };
     }

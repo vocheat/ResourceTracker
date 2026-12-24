@@ -3,6 +3,7 @@ package net.fabricmc.resourcetracker.crafting;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import net.fabricmc.resourcetracker.model.WoodType;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -112,6 +113,16 @@ final class VanillaRecipeCatalogRegression {
                 Map.of(recipe.output(), recipe.id()), ingredients, stops);
         require(complete.valid() && complete.leaves().values().stream().allMatch(leaf -> leaf.remaining() == 0),
                 "Two batches with exact declared inputs are not supplied: " + recipe.id() + " " + complete);
+        var gathering = CraftingPlan.gather(index, goals, stock, Map.of(recipe.output(), recipe.id()),
+                Map.of(), stops, false, WoodType.AUTO);
+        require(gathering.valid() && gathering.leaves().values().stream().allMatch(leaf -> leaf.remaining() == 0),
+                "Gathering must accept both batches without extra inputs or fuel: " + recipe.id() + " " + gathering.leaves());
+        // Duplication requires preserving a template. It only runs when explicitly selected.
+        if (seed == 0) {
+            var automatic = CraftingPlan.gather(index, goals, stock, Map.of(), Map.of(), Set.of(), false, WoodType.AUTO);
+            require(automatic.valid() && automatic.leaves().values().stream().allMatch(leaf -> leaf.remaining() == 0),
+                    "No manual choice should be needed with exact inputs for " + recipe.id() + " " + automatic.leaves());
+        }
         for (String item : stock.keySet()) {
             if (item.equals("minecraft:bucket") || item.equals("minecraft:glass_bottle")) continue;
             Map<String, Long> shortStock = new LinkedHashMap<>(stock);

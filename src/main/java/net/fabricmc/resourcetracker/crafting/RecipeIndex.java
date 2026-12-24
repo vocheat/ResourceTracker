@@ -49,7 +49,8 @@ public final class RecipeIndex {
             Map.entry("minecraft:slime_ball", Set.of("minecraft:slime_block")),
             Map.entry("minecraft:wheat", Set.of("minecraft:hay_block")));
 
-    public record Ingredient(String key, List<String> options, long count) {
+    public record Ingredient(String key, List<String> options, long count, String tag) {
+        public Ingredient(String key, List<String> options, long count) { this(key, options, count, null); }
         public Ingredient {
             options = List.copyOf(options);
         }
@@ -223,25 +224,23 @@ public final class RecipeIndex {
                 }
             }
             JsonObject keys = json.getAsJsonObject("key");
-            quantities.forEach((symbol, quantity) -> ingredients.add(new Ingredient(id + "#" + symbol,
-                    ingredientOptions(keys.get(symbol.toString()), tags, resolvedTags), quantity)));
+            quantities.forEach((symbol, quantity) -> ingredients.add(ingredient(id + "#" + symbol,
+                    keys.get(symbol.toString()), quantity, tags, resolvedTags)));
         } else if (kind.equals("crafting_shapeless")) {
             JsonArray values = json.getAsJsonArray("ingredients");
             for (int i = 0; i < values.size(); i++) {
-                ingredients.add(new Ingredient(id + "#" + i, ingredientOptions(values.get(i), tags, resolvedTags), 1));
+                ingredients.add(ingredient(id + "#" + i, values.get(i), 1, tags, resolvedTags));
             }
         } else if (kind.equals("smithing_transform")) {
             for (String slot : List.of("template", "base", "addition")) {
-                ingredients.add(new Ingredient(id + "#" + slot,
-                        ingredientOptions(json.get(slot), tags, resolvedTags), 1));
+                ingredients.add(ingredient(id + "#" + slot, json.get(slot), 1, tags, resolvedTags));
             }
         } else if (kind.equals("crafting_transmute")) {
             for (String slot : List.of("input", "material")) {
-                ingredients.add(new Ingredient(id + "#" + slot,
-                        ingredientOptions(json.get(slot), tags, resolvedTags), 1));
+                ingredients.add(ingredient(id + "#" + slot, json.get(slot), 1, tags, resolvedTags));
             }
         } else {
-            ingredients.add(new Ingredient(id + "#0", ingredientOptions(json.get("ingredient"), tags, resolvedTags), 1));
+            ingredients.add(ingredient(id + "#0", json.get("ingredient"), 1, tags, resolvedTags));
         }
         if (ingredients.isEmpty() || ingredients.stream().anyMatch(ingredient -> ingredient.options().isEmpty())) {
             throw new IllegalArgumentException("An ingredient has no vanilla items");
@@ -255,13 +254,18 @@ public final class RecipeIndex {
         return count;
     }
 
-    private static List<String> ingredientOptions(JsonElement value, Map<String, JsonObject> tags,
-                                                   Map<String, List<String>> resolvedTags) {
+    private static Ingredient ingredient(String key, JsonElement value, long count,
+                                         Map<String, JsonObject> tags, Map<String, List<String>> resolvedTags) {
         Set<String> items = new LinkedHashSet<>();
         collectIngredient(value, tags, resolvedTags, items, new HashSet<>());
+        String tag = null;
+        if (value != null && value.isJsonPrimitive() && value.getAsString().startsWith("#"))
+            tag = normalize(value.getAsString().substring(1));
+        else if (value != null && value.isJsonObject() && value.getAsJsonObject().has("tag"))
+            tag = normalize(value.getAsJsonObject().get("tag").getAsString());
         // Prefer an ordinary log over wood/stripped variants, and oak in broad wood tags.
-        return items.stream().sorted(Comparator.comparingInt(RecipeIndex::ingredientPreference)
-                .thenComparing(item -> item)).toList();
+        return new Ingredient(key, items.stream().sorted(Comparator.comparingInt(RecipeIndex::ingredientPreference)
+                .thenComparing(item -> item)).toList(), count, tag);
     }
 
     private static int ingredientPreference(String item) {

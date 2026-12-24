@@ -25,6 +25,22 @@ public final class CompletionRegression {
         tracker.forget("raw");
         changes = tracker.observe("raw", List.of(doneA));
         check(!changes.listCompleted() && changes.resources().isEmpty(), "loading a completed dataset stays quiet");
+        var gathering = new CompletionTracker();
+        var pending = new CompletionTracker.Goal("ready", false);
+        var ready = new CompletionTracker.Goal("ready", true);
+        gathering.observe("items", List.of(a));
+        gathering.observe("ready", List.of(pending));
+        check(gathering.observe("ready", List.of(ready)).listCompleted(),
+                "all gathering requirements covered emits readiness");
+        check(!gathering.observe("ready", List.of(ready)).listCompleted(),
+                "readiness is not repeated when ingredient rows disappear");
+        check(gathering.observe("items", List.of(doneA)).listCompleted(),
+                "actual goal completion remains independent of readiness");
+        check(!gathering.observe("ready", List.of(pending)).listCompleted(),
+                "leaving readiness is not a completion");
+        gathering.forget("ready");
+        check(!gathering.observe("ready", List.of(ready)).listCompleted(),
+                "loading a ready plan is quiet");
         System.out.println("Completion regression checks passed");
     }
 

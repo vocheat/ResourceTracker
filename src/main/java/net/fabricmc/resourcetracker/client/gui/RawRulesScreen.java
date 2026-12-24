@@ -9,7 +9,7 @@ import net.minecraft.client.gui.components.Tooltip;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
 
-import java.util.List;
+import java.util.Arrays;
 
 /** The three list-wide planner policies, kept separate from the derived material table. */
 final class RawRulesScreen extends PagedDataScreen {
@@ -23,26 +23,34 @@ final class RawRulesScreen extends PagedDataScreen {
     @Override protected void init() {
         layout(34);
         showPanel();
+        Component smeltingHint = Component.translatable("gui.resourcetracker.raw.auto_smelt_hint")
+                .append("\n").append(Component.translatable("gui.resourcetracker.raw.smelting_hint"));
         label(Component.translatable("gui.resourcetracker.raw.smelting_label"), left, 34, contentWidth - 58)
-                .setTooltip(Tooltip.create(Component.translatable("gui.resourcetracker.raw.smelting_hint")));
+                .setTooltip(Tooltip.create(smeltingHint));
         button(RawMaterialsScreen.state(list.includeSmelting), left + contentWidth - 54, 32, 54, b -> {
             TrackerHistory.record(list); list.includeSmelting = !list.includeSmelting; RawMaterialsScreen.changed(); init();
-        }).setTooltip(Tooltip.create(Component.translatable("gui.resourcetracker.raw.smelting_hint")));
+        }).setTooltip(Tooltip.create(smeltingHint));
         label(Component.translatable("gui.resourcetracker.raw.wood_label"), left, 62, contentWidth);
         button(WoodChoiceScreen.name(list.woodType), left, 78, contentWidth,
                 b -> { if (minecraft != null) VersionCompat.setScreen(minecraft, new WoodChoiceScreen(this, list)); })
                 .setTooltip(Tooltip.create(Component.translatable("gui.resourcetracker.wood.hint")));
         label(Component.translatable("gui.resourcetracker.raw.stone_label"), left, 108, contentWidth);
-        var stone = button(Component.translatable(stoneExpanded(list) ? "gui.resourcetracker.raw.stone_smelt" : "gui.resourcetracker.raw.stone_ready"),
+        Boolean stoneChoice = list.terminalItems.contains(STONE) ? Boolean.FALSE
+                : list.recipeChoices.containsKey(STONE) ? Boolean.TRUE : null;
+        var stone = button(stoneName(stoneChoice),
                 left, 124, contentWidth, b -> {
                     if (minecraft != null) VersionCompat.setScreen(minecraft, new ChoiceScreen<>(this,
-                            Component.translatable("gui.resourcetracker.raw.stone_label"), List.of(false, true), stoneExpanded(list),
-                            expanded -> Component.translatable(expanded ? "gui.resourcetracker.raw.stone_smelt" : "gui.resourcetracker.raw.stone_ready"), expanded -> {
+                            Component.translatable("gui.resourcetracker.raw.stone_label"), Arrays.asList(null, false, true), stoneChoice,
+                            RawRulesScreen::stoneName, expanded -> {
                                 RecipeIndex.Recipe recipe = stoneRecipe();
-                                if (expanded && recipe == null) return;
+                                if (Boolean.TRUE.equals(expanded) && recipe == null) return;
                                 TrackerHistory.record(list);
-                                if (!expanded) list.terminalItems.add(STONE);
-                                else { list.terminalItems.remove(STONE); list.recipeChoices.put(STONE, recipe.id()); }
+                                if (Boolean.FALSE.equals(expanded)) list.terminalItems.add(STONE);
+                                else {
+                                    list.terminalItems.remove(STONE);
+                                    if (expanded == null) list.recipeChoices.remove(STONE);
+                                    else list.recipeChoices.put(STONE, recipe.id());
+                                }
                                 RawMaterialsScreen.changed();
                             }));
                 });
@@ -60,8 +68,8 @@ final class RawRulesScreen extends PagedDataScreen {
                         && recipe.ingredients().stream().anyMatch(input -> input.options().contains("minecraft:cobblestone")))
                 .findFirst().orElse(null);
     }
-    static boolean stoneExpanded(TrackerConfig.TrackingList list) {
-        return !list.terminalItems.contains(STONE) && (list.includeSmelting || CraftingRuntime.index().recipesFor(STONE).stream()
-                .anyMatch(recipe -> recipe.id().equals(list.recipeChoices.get(STONE))));
+    private static Component stoneName(Boolean expanded) {
+        if (expanded == null) return Component.translatable("gui.resourcetracker.recipe.automatic");
+        return Component.translatable(expanded ? "gui.resourcetracker.raw.stone_smelt" : "gui.resourcetracker.raw.stone_ready");
     }
 }

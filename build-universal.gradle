@@ -1,7 +1,7 @@
 plugins {
     id 'base'
-    id 'net.fabricmc.fabric-loom-remap' version '1.17.20' apply false
-    id 'net.fabricmc.fabric-loom' version '1.17.20' apply false
+    id 'net.fabricmc.fabric-loom-remap' version '1.19.7' apply false
+    id 'net.fabricmc.fabric-loom' version '1.19.7' apply false
 }
 
 allprojects {

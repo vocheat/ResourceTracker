@@ -1,10 +1,10 @@
 package net.fabricmc.resourcetracker.client.gui;
 
 import net.fabricmc.resourcetracker.client.ResourceTrackerClient;
+import net.fabricmc.resourcetracker.client.render.HudRenderCache;
 import net.fabricmc.resourcetracker.compat.VersionCompat;
 import net.fabricmc.resourcetracker.config.TrackerConfig;
 import net.fabricmc.resourcetracker.config.TrackerHistory;
-import net.fabricmc.resourcetracker.model.CountFormatter;
 import net.fabricmc.resourcetracker.util.PngIcons;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.components.Tooltip;
@@ -14,15 +14,15 @@ import net.minecraft.network.chat.Component;
 import java.util.List;
 import java.util.Locale;
 
-/** A derived view in the original editor session; opening it never changes the HUD source. */
+/** Manage collected and pinned marks on all materials in the current plan. */
 public final class RawMaterialsScreen extends PagedDataScreen {
     private final TrackerConfig.TrackingList list;
     private final ResourceViewState view = new ResourceViewState();
     private EditBox searchField;
     private List<TrackerConfig.TrackedItem> displayedItems;
 
-    public RawMaterialsScreen(EditScreen parent, TrackerConfig.TrackingList list) {
-        super(parent, Component.translatable("gui.resourcetracker.edit.raw_title", list.name));
+    RawMaterialsScreen(Screen parent, TrackerConfig.TrackingList list) {
+        super(parent, Component.translatable("gui.resourcetracker.raw.marks"));
         this.list = list;
     }
 
@@ -31,43 +31,26 @@ public final class RawMaterialsScreen extends PagedDataScreen {
     @Override protected void init() {
         boolean searching = searchField != null && searchField.isFocused();
         int cursor = searchField == null ? view.query.length() : searchField.getCursorPosition();
-        layout(104);
+        layout(60);
         showPanel();
-        int tabWidth = (contentWidth - 8) / 3;
-        button(Component.translatable("gui.resourcetracker.ui.resources"), left, 30, tabWidth,
-                b -> ((EditScreen) parent).openTab("resources"));
-        button(Component.translatable("gui.resourcetracker.ui.raw"), left + tabWidth + 4, 30, tabWidth, b -> {});
-        button(Component.translatable("gui.resourcetracker.ui.hud"), left + (tabWidth + 4) * 2, 30, tabWidth,
-                b -> ((EditScreen) parent).openTab("hud"));
-        Component summary = Component.translatable("gui.resourcetracker.raw.rules_summary", WoodChoiceScreen.name(list.woodType),
-                Component.translatable(list.includeSmelting ? "gui.resourcetracker.raw.smelting_on" : "gui.resourcetracker.raw.smelting_off"),
-                Component.translatable(RawRulesScreen.stoneExpanded(list) ? "gui.resourcetracker.raw.stone_smelt" : "gui.resourcetracker.raw.stone_ready"));
-        List<String> summaryLines = RawTextScreen.wrap(font, summary.getString(), contentWidth);
-        for (int i = 0; i < Math.min(2, summaryLines.size()); i++)
-            label(Component.literal(summaryLines.get(i)), left, 54 + i * 11, contentWidth).setTooltip(Tooltip.create(summary));
-        button(Component.translatable("gui.resourcetracker.raw.rules"), left, 80, 100,
-                b -> open(new RawRulesScreen(this, list)));
-        searchField = new EditBox(font, left + 106, 80, contentWidth - 106, 20,
-                Component.translatable("gui.resourcetracker.raw.search"));
+        searchField = new EditBox(font, left, 32, contentWidth, 20, Component.translatable("gui.resourcetracker.raw.search"));
         searchField.setHint(Component.translatable("gui.resourcetracker.raw.search"));
         searchField.setMaxLength(120);
         searchField.setValue(view.query);
         searchField.setCursorPosition(Math.min(cursor, view.query.length()));
         searchField.setResponder(value -> {
-            view.query = value; view.page = 0; page = 0;
+            view.query = value; page = 0;
             if (minecraft != null) minecraft.execute(() -> { init(); setFocused(searchField); });
         });
         addRenderableWidget(searchField);
         if (searching) setFocused(searchField);
         displayedItems = list.getRawItems();
         String filter = view.query.toLowerCase(Locale.ROOT).trim();
-        List<TrackerConfig.TrackedItem> items = displayedItems.stream().filter(item ->
-                item.itemId.toLowerCase(Locale.ROOT).contains(filter) || item.getDisplayName().toLowerCase(Locale.ROOT).contains(filter)).toList();
+        List<TrackerConfig.TrackedItem> items = displayedItems.stream()
+                .filter(item -> GatheringUi.matches(item, filter)).toList();
         boolean wide = width >= 620 && height >= 300;
         int tableWidth = wide ? contentWidth - 220 : contentWidth;
-        pageSize = Math.max(1, (height - 82 - rowTop) / 24);
-        pagination(items.size(), height - 76);
-        view.page = page;
+        pagination(items.size());
         for (int i = page * pageSize; i < Math.min(items.size(), (page + 1) * pageSize); i++) {
             TrackerConfig.TrackedItem item = items.get(i);
             int y = rowTop + (i % pageSize) * 24;
@@ -77,14 +60,16 @@ public final class RawMaterialsScreen extends PagedDataScreen {
                     + Component.translatable("gui.resourcetracker.raw.pinned", state(item.pinned)).getString();
             String indicators = (item.itemId.equals(view.selectedItemId) ? "▶ " : "")
                     + (item.pinned ? "★ " : "");
+            var help = Component.literal(full);
+            Component details = GatheringUi.details(list, item);
+            if (details != null && !details.getString().isBlank()) help.append("\n").append(details);
             TrackerButton.Builder row = TrackerButton.builder(Component.empty(), b -> {
                 view.selectedItemId = item.itemId;
-                view.page = page;
-                if (wide) init(); else open(new DetailScreen(this, list, item.itemId));
+                if (wide) init(); else open(new DetailScreen(this, list, item));
             }).bounds(left, y, tableWidth, 20)
                     .leadingIcon(item.isManuallyCollected() ? PngIcons.Icon.CHECK_SMALL : null)
                     .createNarration(s -> Component.literal(full))
-                    .tooltip(Tooltip.create(Component.literal(full + "\n" + item.itemId)));
+                    .tooltip(Tooltip.create(help));
             if (item.itemId.equals(view.selectedItemId)) row.primary();
             addRenderableWidget(row.build());
             int countWidth = Math.min(tableWidth / 2, font.width(status) + 8);
@@ -101,23 +86,9 @@ public final class RawMaterialsScreen extends PagedDataScreen {
             else selectedControls(selected, detailX, rowTop, 212);
         }
         int half = (contentWidth - 6) / 2;
-        button(Component.translatable("gui.resourcetracker.recipe.title"), left, height - 50, half,
-                b -> open(new RecipeOptionsScreen(this, list, null)));
-        button(Component.translatable("gui.resourcetracker.recipe.diagnostics", list.rawDiagnostics.size()), left + half + 6, height - 50, half,
-                b -> open(new RawTextScreen(this, Component.translatable("gui.resourcetracker.recipe.diagnostics", list.rawDiagnostics.size()),
-                        list.rawDiagnostics.stream().map(DiagnosticText::of).toList())));
         button(Component.translatable("gui.resourcetracker.undo"), left, height - 26, half,
                 b -> { if (TrackerHistory.undo(list)) init(); }).active = TrackerHistory.canUndo(list);
-        button(Component.translatable("gui.resourcetracker.done"), left + half + 6, height - 26, half, b -> onClose());
-    }
-
-    @Override
-    protected boolean drawEditorBackground(BackgroundFill fill) {
-        if (!super.drawEditorBackground(fill)) return false;
-        int tabWidth = (contentWidth - 8) / 3;
-        int x = left + tabWidth + 4;
-        fill.draw(x, 51, x + tabWidth, 53, UiTheme.ACCENT);
-        return true;
+        button(Component.translatable("gui.back"), left + half + 6, height - 26, half, b -> onClose());
     }
 
     private void selectedControls(TrackerConfig.TrackedItem item, int x, int y, int w) {
@@ -130,7 +101,7 @@ public final class RawMaterialsScreen extends PagedDataScreen {
         button(Component.translatable("gui.resourcetracker.raw.pinned", state(item.pinned)), x, y + 64, w,
                 b -> { TrackerHistory.record(list); item.pinned = !item.pinned; changed(); init(); });
         button(Component.translatable("gui.resourcetracker.raw.recipe_details"), x, y + 88, w,
-                b -> open(new RecipeOptionsScreen(this, list, item.itemId)));
+                b -> GatheringUi.choices(this, list, item));
     }
     private void open(Screen screen) { if (minecraft != null) VersionCompat.setScreen(minecraft, screen); }
     static Component state(boolean enabled) { return Component.translatable(enabled ? "gui.resourcetracker.raw.on" : "gui.resourcetracker.raw.off"); }
@@ -143,20 +114,18 @@ public final class RawMaterialsScreen extends PagedDataScreen {
     }
     private String format(TrackerConfig.TrackedItem item, int count) {
         if (!item.isValid()) return Integer.toString(count);
-        return CountFormatter.format(count, item.getStack().getMaxStackSize(), item.getStack().getItem().canFitInsideContainerItems(),
-                CountFormatter.Unit.valueOf(list.countUnit.name()), new CountFormatter.Labels(
-                        Component.translatable("gui.resourcetracker.unit.items").getString(),
-                        Component.translatable("gui.resourcetracker.unit.stacks").getString(),
-                        Component.translatable("gui.resourcetracker.unit.shulkers").getString()));
+        return HudRenderCache.formatCount(list, item, count);
     }
-    @Override public void tick() { super.tick(); if (displayedItems != list.getRawItems()) { view.page = page; init(); } }
+    @Override public void tick() { super.tick(); if (displayedItems != list.getRawItems()) init(); }
 
     private static final class DetailScreen extends PagedDataScreen {
         private final TrackerConfig.TrackingList list;
         private final String id;
         private List<TrackerConfig.TrackedItem> displayed;
-        private DetailScreen(RawMaterialsScreen parent, TrackerConfig.TrackingList list, String id) {
-            super(parent, Component.literal(new TrackerConfig.TrackedItem(id, 1).getDisplayName())); this.list = list; this.id = id;
+        private DetailScreen(RawMaterialsScreen parent, TrackerConfig.TrackingList list, TrackerConfig.TrackedItem item) {
+            super(parent, Component.literal(item.getDisplayName()));
+            this.list = list;
+            this.id = item.itemId;
         }
         @Override protected TrackerConfig.TrackingList undoList() { return list; }
         @Override protected void init() {
@@ -174,12 +143,12 @@ public final class RawMaterialsScreen extends PagedDataScreen {
                 button(Component.translatable("gui.resourcetracker.raw.pinned", state(item.pinned)), left, 86, contentWidth,
                         b -> { TrackerHistory.record(list); item.pinned = !item.pinned; changed(); init(); });
                 button(Component.translatable("gui.resourcetracker.raw.recipe_details"), left, 110, contentWidth,
-                        b -> { if (minecraft != null) VersionCompat.setScreen(minecraft, new RecipeOptionsScreen(this, list, id)); });
+                        b -> GatheringUi.choices(this, list, item));
             }
             int half = (contentWidth - 6) / 2;
             button(Component.translatable("gui.resourcetracker.undo"), left, height - 26, half,
                     b -> { if (TrackerHistory.undo(list)) init(); }).active = TrackerHistory.canUndo(list);
-            button(Component.translatable("gui.resourcetracker.raw.back"), left + half + 6, height - 26, half, b -> onClose());
+            button(Component.translatable("gui.back"), left + half + 6, height - 26, half, b -> onClose());
         }
         @Override public void tick() { super.tick(); if (displayed != list.getRawItems()) init(); }
     }
