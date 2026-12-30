@@ -37,15 +37,14 @@ public final class HudPlacementRegression {
     }
 
     private static void iconLayoutChanges() {
-        // Icons use stacked name/count rows; disabling them uses a wider horizontal row.
-        HudPlacement icons = card(405, 20, 1, 220, 119, 640, 360);
-        HudPlacement text = card(405, 20, 1, 310, 79, 640, 360);
-        close(405, icons.x(), "icon layout fits saved origin");
-        close(330, text.x(), "text-only layout moves inward");
-        close(640, text.right(), "text-only card right edge");
-        inside(text, 640, 360);
-        close(405, card(405, 20, 1, 220, 119, 640, 360).x(),
-                "restoring icons restores the saved origin without persisted anchoring");
+        HudPlacement text = card(405, 20, 1, 230, 79, 640, 360);
+        HudPlacement icons = card(405, 20, 1, 248, 99, 640, 360);
+        close(405, text.x(), "text-only layout fits saved origin");
+        close(392, icons.x(), "adding inline icons moves the card inward");
+        close(640, icons.right(), "card with icons stays at the right edge");
+        inside(icons, 640, 360);
+        close(405, card(405, 20, 1, 230, 79, 640, 360).x(),
+                "hiding icons restores the saved origin without persisted anchoring");
     }
 
     private static void fractionalScaleAndDrag() {

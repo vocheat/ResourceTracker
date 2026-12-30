@@ -1,24 +1,27 @@
 package net.fabricmc.resourcetracker.client.gui;
 
-import net.fabricmc.resourcetracker.compat.VersionCompat;
-
 import net.fabricmc.loader.api.FabricLoader;
 import net.fabricmc.resourcetracker.client.ResourceTrackerClient;
+import net.fabricmc.resourcetracker.compat.VersionCompat;
 import net.fabricmc.resourcetracker.config.TrackerConfig;
 import net.fabricmc.resourcetracker.importing.ImportResult;
 import net.fabricmc.resourcetracker.importing.ImportService;
+import net.fabricmc.resourcetracker.util.RenderUtils;
 import net.minecraft.client.gui.components.EditBox;
+import net.minecraft.client.gui.components.Tooltip;
 import net.minecraft.network.chat.Component;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -31,24 +34,35 @@ public final class ImportScreen extends PagedDataScreen {
         thread.setDaemon(true);
         return thread;
     });
-    private Path directory = FabricLoader.getInstance().getGameDir();
+    private static final Comparator<FileEntry> FILE_ORDER = Comparator.comparing(FileEntry::folder).reversed()
+            .thenComparing(FileEntry::lowerName).thenComparing(entry -> entry.path().getFileName().toString());
+    private Path directory = FabricLoader.getInstance().getGameDir().toAbsolutePath().normalize();
+    private String pathText = directory.toString();
     private String query = "";
-    private String error;
+    private BrowserIssue issue;
     private ImportResult preview;
     private Future<?> pending;
+    private OpenTarget pendingTarget;
     private Path cachedDirectory;
     private List<FileEntry> cachedEntries = List.of();
     private long request;
-    private boolean searchFocused;
+    private EditBox pathField;
+    private EditBox fileSearch;
+    private boolean focusPath;
+    private FileEntry restoreEntry;
+    private boolean browserNeedsRefresh;
     private final ResourceViewState previewView = new ResourceViewState();
     private String previewName = "";
+    private OpenTarget previewOrigin;
     private EditBox materialSearch;
     private EditBox nameField;
     private int browserPage;
 
     private record FileEntry(Path path, boolean folder, String lowerName) { }
     private record DirectoryScan(Path directory, List<FileEntry> entries, String error) { }
-    private record PathCheck(Path path, boolean directory, boolean regularFile, String error) { }
+    private record OpenTarget(Path path, FileEntry entry, boolean manual) { }
+    private record OpenResult(DirectoryScan destination, ImportResult preview, DirectoryScan refreshed, BrowserIssue issue) { }
+    private record BrowserIssue(Component message, String detail) { }
 
     public ImportScreen(net.minecraft.client.gui.screens.Screen parent) {
         super(parent, Component.translatable("gui.resourcetracker.import.title"));
@@ -60,64 +74,135 @@ public final class ImportScreen extends PagedDataScreen {
             buildPreview();
             return;
         }
-        layout(124);
+        boolean pathFocused = focusPath || pathField != null && pathField.isFocused();
+        boolean searchFocused = fileSearch != null && fileSearch.isFocused();
+        int pathCursor = cursorFor(pathField, pathText);
+        int searchCursor = cursorFor(fileSearch, query);
+        focusPath = false;
+        browserNeedsRefresh = false;
+        layout(134);
         showPanel();
-        EditBox path = new EditBox(font, left, 30, contentWidth - 64, 18,
+        pathField = new EditBox(font, left, 30, contentWidth - 64, 18,
                 Component.translatable("gui.resourcetracker.import.path"));
-        path.setMaxLength(32767);
-        path.setValue(preview == null ? directory.toString() : preview.source().toString());
-        addRenderableWidget(path);
-        button(Component.translatable("gui.resourcetracker.import.open"), left + contentWidth - 58, 29, 58, b -> {
-            try { navigate(Path.of(path.getValue())); }
-            catch (RuntimeException ex) { error = ex.getMessage(); init(); }
+        pathField.setMaxLength(32767);
+        pathField.setValue(pathText);
+        pathField.setCursorPosition(pathCursor);
+        pathField.setHighlightPos(pathCursor);
+        pathField.setResponder(value -> {
+            pathText = value;
+            browserInputChanged();
         });
+        addRenderableWidget(pathField);
+        button(Component.translatable("gui.resourcetracker.import.open"), left + contentWidth - 58, 29, 58,
+                b -> openPath());
         int quickWidth = (contentWidth - 12) / 3;
         button(Component.literal("schematics"), left, 54, quickWidth,
-                b -> navigate(FabricLoader.getInstance().getGameDir().resolve("schematics")));
+                b -> openFolder(FabricLoader.getInstance().getGameDir().resolve("schematics")));
         button(Component.literal("config/litematica"), left + quickWidth + 6, 54, quickWidth,
-                b -> navigate(FabricLoader.getInstance().getConfigDir().resolve("litematica")));
+                b -> openFolder(FabricLoader.getInstance().getConfigDir().resolve("litematica")));
         button(Component.translatable("gui.resourcetracker.import.our_lists"), left + (quickWidth + 6) * 2, 54,
-                contentWidth - (quickWidth + 6) * 2, b -> navigate(TrackerConfig.getListsRootDir()));
+                contentWidth - (quickWidth + 6) * 2, b -> openFolder(TrackerConfig.getListsRootDir()));
         button(Component.translatable("gui.resourcetracker.import.up"), left, 79, 48, b -> {
-            if (directory.getParent() != null) navigate(directory.getParent());
+            if (directory.getParent() != null) openFolder(directory.getParent());
         });
-        EditBox search = new EditBox(font, left + 54, 80, contentWidth - 54, 18,
+        fileSearch = new EditBox(font, left + 54, 80, contentWidth - 54, 18,
                 Component.translatable("gui.resourcetracker.edit.search"));
-        search.setValue(query);
-        search.setResponder(value -> { query = value; page = 0; searchFocused = true; refreshRows(); });
-        addRenderableWidget(search);
-        if (searchFocused) setFocused(search);
-        if (pending != null) {
-            label(Component.translatable("gui.resourcetracker.import.reading"), left, 110, contentWidth);
-        } else if (directory.equals(cachedDirectory)) {
-            buildFiles();
-        } else {
-            scanDirectory();
-            label(Component.translatable("gui.resourcetracker.import.reading"), left, 110, contentWidth);
+        fileSearch.setValue(query);
+        fileSearch.setCursorPosition(searchCursor);
+        fileSearch.setHighlightPos(searchCursor);
+        fileSearch.setResponder(value -> {
+            query = value;
+            page = 0;
+            browserInputChanged();
+            browserNeedsRefresh = true;
+        });
+        addRenderableWidget(fileSearch);
+        if (pathFocused) setFocused(pathField);
+        else if (searchFocused) setFocused(fileSearch);
+
+        String path = directory.toString();
+        if (font.width(path) > contentWidth && directory.getFileName() != null) {
+            path = "…" + directory.getFileSystem().getSeparator() + directory.getFileName();
         }
+        label(Component.literal(RenderUtils.shortenText(font, path, contentWidth)), left, 102, contentWidth)
+                .setTooltip(Tooltip.create(Component.literal(directory.toString())));
+        if (pending == null && !directory.equals(cachedDirectory)) scanDirectory();
+        if (issue != null) showIssue(issue, 116);
+        else if (pending != null) label(Component.translatable("gui.resourcetracker.import.reading"), left, 116, contentWidth);
+        if (pending == null) buildFiles();
         button(Component.translatable("gui.cancel"), left + contentWidth - 90, height - 26, 90, b -> onClose());
     }
 
-    // Rebuilding through the screen's normal initialization keeps filtering and paging identical.
-    private void refreshRows() {
-        if (minecraft != null) minecraft.execute(this::init);
+    private static int cursorFor(EditBox field, String value) {
+        return field != null && value.equals(field.getValue()) ? field.getCursorPosition() : value.length();
+    }
+
+    private void browserInputChanged() {
+        restoreEntry = null;
+        if (pendingTarget != null) {
+            cancelRead();
+            browserNeedsRefresh = true;
+        }
+        if (issue != null) {
+            issue = null;
+            browserNeedsRefresh = true;
+        }
+    }
+
+    @Override
+    public void tick() {
+        super.tick();
+        if (preview == null && browserNeedsRefresh) init();
+    }
+
+    @Override
+    protected boolean editorKeyPressed(int keyCode) {
+        if (preview == null && pathField != null && pathField.isFocused()
+                && (keyCode == 257 || keyCode == 335)) {
+            openPath();
+            return true;
+        }
+        return super.editorKeyPressed(keyCode);
+    }
+
+    @Override
+    public boolean mouseScrolled(double x, double y, double horizontal, double vertical) {
+        return pending == null && super.mouseScrolled(x, y, horizontal, vertical);
+    }
+
+    private void showIssue(BrowserIssue problem, int y) {
+        String full = problem.message().getString();
+        var field = label(Component.literal(RenderUtils.shortenText(font, full, contentWidth)), left, y, contentWidth);
+        field.setTextColorUneditable(UiTheme.DANGER);
+        String detail = problem.detail();
+        field.setTooltip(detail != null && !detail.isBlank() ? Tooltip.create(problem.message().copy().append("\n").append(detail))
+                : font.width(full) > contentWidth ? Tooltip.create(problem.message()) : null);
     }
 
     private void buildFiles() {
         String filter = query.toLowerCase(Locale.ROOT);
         List<FileEntry> entries = cachedEntries.stream().filter(entry -> entry.lowerName().contains(filter)).toList();
-        label(Component.literal(error == null ? directory.toString() : error), left, 110, contentWidth);
+        int focusedIndex = -1;
+        if (restoreEntry != null && !entries.isEmpty()) {
+            focusedIndex = Collections.binarySearch(entries, restoreEntry, FILE_ORDER);
+            if (focusedIndex < 0) focusedIndex = Math.min(-focusedIndex - 1, entries.size() - 1);
+            if (!restoreEntry.folder() && entries.get(focusedIndex).folder()) focusedIndex = -1;
+            if (focusedIndex >= 0) page = focusedIndex / pageSize;
+        }
+        if (restoreEntry != null && focusedIndex < 0) setFocused(fileSearch);
+        restoreEntry = null;
         pagination(entries.size());
         for (int i = page * pageSize; i < Math.min(entries.size(), (page + 1) * pageSize); i++) {
             FileEntry entry = entries.get(i);
             String name = (entry.folder() ? "[+] " : "") + entry.path().getFileName();
-            button(Component.literal(name), left, rowTop + (i % pageSize) * 24, contentWidth,
-                    b -> { if (entry.folder()) navigate(entry.path()); else read(entry.path()); });
+            var row = button(Component.literal(name), left, rowTop + (i % pageSize) * 24, contentWidth,
+                    b -> open(new OpenTarget(entry.path(), entry, false)));
+            if (i == focusedIndex) setFocused(row);
         }
-        if (entries.isEmpty() && error == null) label(Component.translatable("gui.resourcetracker.edit.no_results"), left, rowTop, contentWidth);
+        if (entries.isEmpty()) label(Component.translatable("gui.resourcetracker.edit.no_results"), left, rowTop, contentWidth);
     }
 
-    private boolean supported(String name) {
+    private static boolean supported(String name) {
         return name.endsWith(".litematic") || name.endsWith(".json") || name.endsWith(".txt");
     }
 
@@ -127,14 +212,11 @@ public final class ImportScreen extends PagedDataScreen {
         var client = minecraft;
         pending = READER.submit(() -> {
             DirectoryScan result = readDirectory(target);
-            if (client != null && result != null) {
-                DirectoryScan completed = result;
-                client.execute(() -> completeScan(token, completed));
-            }
+            if (client != null && result != null) client.execute(() -> completeScan(token, result));
         });
     }
 
-    private DirectoryScan readDirectory(Path target) {
+    private static DirectoryScan readDirectory(Path target) {
         List<FileEntry> entries = new ArrayList<>();
         try (Stream<Path> paths = Files.list(target)) {
             Iterator<Path> iterator = paths.iterator();
@@ -143,98 +225,148 @@ public final class ImportScreen extends PagedDataScreen {
                 Path path = iterator.next();
                 boolean folder = Files.isDirectory(path);
                 String lowerName = path.getFileName().toString().toLowerCase(Locale.ROOT);
-                if (folder || supported(lowerName)) entries.add(new FileEntry(path, folder, lowerName));
+                if (folder || supported(lowerName) && Files.isRegularFile(path)) entries.add(new FileEntry(path, folder, lowerName));
             }
             if (Thread.currentThread().isInterrupted()) return null;
-            entries.sort(java.util.Comparator.comparing(FileEntry::folder).reversed()
-                    .thenComparing(FileEntry::lowerName));
+            entries.sort(FILE_ORDER);
             return new DirectoryScan(target, List.copyOf(entries), null);
         } catch (IOException | UncheckedIOException | SecurityException ex) {
-            return new DirectoryScan(target, List.of(), ex.getMessage());
+            return new DirectoryScan(target, List.of(), detail(ex));
         }
     }
 
     private void completeScan(long token, DirectoryScan result) {
-        if (token != request || minecraft == null || VersionCompat.currentScreen(minecraft) != this
-                || !directory.equals(result.directory())) return;
+        if (!currentRequest(token) || !directory.equals(result.directory())) return;
         pending = null;
+        cache(result);
+        if (issue == null && result.error() != null) {
+            issue = issue("folder_unavailable", result.error(), displayName(directory));
+        }
+        init();
+    }
+
+    private void cache(DirectoryScan result) {
         cachedDirectory = result.directory();
         cachedEntries = result.entries();
-        error = result.error();
-        init();
     }
 
-    private void navigate(Path path) {
-        cancelRead();
-        error = null;
-        Path target = path.toAbsolutePath().normalize();
-        long token = ++request;
-        var client = minecraft;
-        pending = READER.submit(() -> {
-            PathCheck check;
-            try {
-                check = new PathCheck(target, Files.isDirectory(target), Files.isRegularFile(target), null);
-            } catch (SecurityException ex) {
-                check = new PathCheck(target, false, false, ex.getMessage());
-            }
-            if (client != null) {
-                PathCheck completed = check;
-                client.execute(() -> completeNavigation(token, completed));
-            }
-        });
-        init();
-    }
-
-    private void completeNavigation(long token, PathCheck check) {
-        if (token != request || minecraft == null || VersionCompat.currentScreen(minecraft) != this) return;
-        pending = null;
-        if (check.directory()) {
-            directory = check.path();
-            cachedDirectory = null;
-            cachedEntries = List.of();
-            preview = null;
-            error = null;
-            query = "";
-            page = 0;
-            init();
-        } else if (check.regularFile()) {
-            read(check.path());
-        } else {
-            error = check.error() == null || check.error().isBlank()
-                    ? Component.translatable("gui.resourcetracker.import.missing_folder").getString()
-                    : check.error();
+    private void openPath() {
+        try {
+            if (pathText.isEmpty()) throw new InvalidPathException(pathText, "Empty path");
+            Path target = Path.of(pathText).toAbsolutePath().normalize();
+            if (pendingTarget != null && pendingTarget.manual() && target.equals(pendingTarget.path())) return;
+            open(new OpenTarget(target, null, true));
+        } catch (InvalidPathException ex) {
+            cancelRead();
+            restoreEntry = null;
+            focusPath = true;
+            issue = issue("path_invalid", detail(ex));
             init();
         }
     }
 
-    private void read(Path path) {
+    private void openFolder(Path path) {
+        open(new OpenTarget(path.toAbsolutePath().normalize(), null, false));
+    }
+
+    private void open(OpenTarget target) {
         cancelRead();
-        browserPage = page;
-        previewView.query = "";
-        previewView.page = 0;
-        preview = null;
-        error = null;
-        page = 0;
-        long token = ++request;
+        issue = null;
+        restoreEntry = null;
+        focusPath = target.manual();
+        pendingTarget = target;
+        long token = request;
         var client = minecraft;
+        Path browserDirectory = directory;
         pending = READER.submit(() -> {
-            try {
-                ImportResult result = ImportService.read(path);
-                if (client != null) client.execute(() -> complete(token, result, null));
-            } catch (Exception ex) {
-                String message = ex.getMessage() == null ? ex.toString() : ex.getMessage();
-                if (client != null) client.execute(() -> complete(token, null, message));
-            }
+            OpenResult result = readTarget(target, browserDirectory);
+            if (client != null && result != null) client.execute(() -> completeOpen(token, target, result));
         });
         init();
     }
 
-    private void complete(long token, ImportResult result, String failure) {
-        if (token != request || minecraft == null || VersionCompat.currentScreen(minecraft) != this) return;
+    private static OpenResult readTarget(OpenTarget target, Path browserDirectory) {
+        Path path = target.path();
+        boolean folder = !target.manual() && (target.entry() == null || target.entry().folder());
+        boolean unknownPath = target.manual();
+        BrowserIssue problem;
+        try {
+            if (target.manual()) {
+                folder = Files.isDirectory(path);
+                if (!folder && !Files.isRegularFile(path)) {
+                    return new OpenResult(null, null, null, issue("path_unavailable", null));
+                }
+                unknownPath = false;
+            }
+            if (!folder) return new OpenResult(null, ImportService.read(path), null, null);
+            DirectoryScan destination = readDirectory(path);
+            if (destination == null) return null;
+            if (destination.error() == null) return new OpenResult(destination, null, null, null);
+            problem = issue("folder_unavailable", destination.error(), displayName(path));
+        } catch (Exception ex) {
+            problem = unknownPath ? issue("path_unavailable", detail(ex))
+                    : issue(folder ? "folder_unavailable" : "file_unavailable", detail(ex), displayName(path));
+        }
+        if (Thread.currentThread().isInterrupted()) return null;
+        DirectoryScan refreshed = target.entry() == null ? null : readDirectory(browserDirectory);
+        return new OpenResult(null, null, refreshed, problem);
+    }
+
+    private void completeOpen(long token, OpenTarget target, OpenResult result) {
+        if (!currentRequest(token)) return;
         pending = null;
-        error = failure;
-        preview = result;
-        if (result != null) previewName = result.name();
+        pendingTarget = null;
+        issue = result.issue();
+        if (result.destination() != null) {
+            directory = result.destination().directory();
+            cache(result.destination());
+            pathText = directory.toString();
+            query = "";
+            page = 0;
+        } else if (result.preview() != null) {
+            browserPage = page;
+            page = 0;
+            previewView.query = "";
+            previewView.page = 0;
+            preview = result.preview();
+            previewName = preview.name();
+            previewOrigin = target;
+        } else {
+            if (result.refreshed() != null) cache(result.refreshed());
+            restoreBrowserFocus(target);
+        }
+        init();
+    }
+
+    private boolean currentRequest(long token) {
+        return token == request && minecraft != null && VersionCompat.currentScreen(minecraft) == this;
+    }
+
+    private static BrowserIssue issue(String key, String detail, Object... arguments) {
+        return new BrowserIssue(Component.translatable("gui.resourcetracker.import." + key, arguments), detail);
+    }
+
+    private static String detail(Exception ex) {
+        return ex.getMessage() == null ? ex.toString() : ex.getMessage();
+    }
+
+    private static String displayName(Path path) {
+        return path.getFileName() == null ? path.toString() : path.getFileName().toString();
+    }
+
+    private void restoreBrowserFocus(OpenTarget target) {
+        focusPath = target.manual();
+        restoreEntry = target.entry();
+    }
+
+    private void backToFiles() {
+        preview = null;
+        materialSearch = null;
+        nameField = null;
+        page = browserPage;
+        restoreBrowserFocus(previewOrigin);
+        previewOrigin = null;
+        scanDirectory();
         init();
     }
 
@@ -243,7 +375,8 @@ public final class ImportScreen extends PagedDataScreen {
         int nameCursor = nameField == null ? previewName.length() : nameField.getCursorPosition();
         boolean searching = materialSearch != null && materialSearch.isFocused();
         int cursor = materialSearch == null ? previewView.query.length() : materialSearch.getCursorPosition();
-        layout(108, Component.translatable("gui.resourcetracker.draft.title"));
+        boolean hasError = !preview.canImport() && !preview.diagnostics().isEmpty();
+        layout(hasError ? 124 : 108, Component.translatable("gui.resourcetracker.draft.title"));
         showPanel();
         EditBox name = new EditBox(font, left, 30, contentWidth, 20,
                 Component.translatable("gui.resourcetracker.edit.list_name"));
@@ -257,11 +390,12 @@ public final class ImportScreen extends PagedDataScreen {
         Component backFiles = Component.translatable("gui.resourcetracker.import.back_files");
         int backWidth = font.width(backFiles) + 12;
         var sourceDetails = Component.literal(preview.source().toString()).append("\n").append(source);
-        if (!preview.diagnostics().isEmpty()) sourceDetails.append("\n").append(DiagnosticText.of(preview.diagnostics().getFirst()));
+        Component diagnostic = preview.diagnostics().isEmpty() ? null
+                : DiagnosticText.of(hasError ? preview.diagnostics().getLast() : preview.diagnostics().getFirst());
+        if (diagnostic != null) sourceDetails.append("\n").append(diagnostic);
         label(source, left, 58, contentWidth - backWidth - 6)
-                .setTooltip(net.minecraft.client.gui.components.Tooltip.create(sourceDetails));
-        button(backFiles, left + contentWidth - backWidth, 54, backWidth,
-                b -> { preview = null; page = browserPage; init(); });
+                .setTooltip(Tooltip.create(sourceDetails));
+        button(backFiles, left + contentWidth - backWidth, 54, backWidth, b -> backToFiles());
         int notesWidth = preview.diagnostics().isEmpty() ? 0 : 94;
         materialSearch = DraftMaterialsTable.search(this, previewView, left, 80,
                 contentWidth - (notesWidth == 0 ? 0 : notesWidth + 6), () -> {
@@ -274,6 +408,7 @@ public final class ImportScreen extends PagedDataScreen {
                 b -> { if (minecraft != null) VersionCompat.setScreen(minecraft, new NotesScreen(this,
                         Component.translatable("gui.resourcetracker.draft.notes", preview.diagnostics().size()),
                         preview.diagnostics().stream().map(DiagnosticText::of).toList())); });
+        if (hasError) showIssue(new BrowserIssue(diagnostic, null), 106);
         List<TrackerConfig.TrackedItem> materials = preview.materials().entrySet().stream()
                 .map(entry -> new TrackerConfig.TrackedItem(entry.getKey(), entry.getValue())).toList();
         DraftMaterialsTable.rows(this, materials, previewView, contentWidth,
@@ -306,6 +441,7 @@ public final class ImportScreen extends PagedDataScreen {
         request++;
         if (pending != null) pending.cancel(true);
         pending = null;
+        pendingTarget = null;
     }
 
     @Override

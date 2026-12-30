@@ -2,6 +2,7 @@ package net.fabricmc.resourcetracker.client.gui;
 
 import net.fabricmc.resourcetracker.compat.VersionCompat;
 import net.fabricmc.resourcetracker.config.TrackerConfig;
+import net.fabricmc.resourcetracker.util.PngIcons;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.components.Tooltip;
@@ -58,6 +59,7 @@ public final class ItemPickerScreen extends PagedDataScreen {
         int cursor = searchField == null ? query.length() : searchField.getCursorPosition();
         boolean searching = searchField == null || searchField.isFocused();
         layout(error == null ? 90 : 116);
+        showPanel();
         Component quantity = Component.translatable("gui.resourcetracker.item_picker.quantity", (long) source.targetCount * displayMultiplier);
         int quantityWidth = Math.min(contentWidth / 2, font.width(quantity) + 4);
         Component current = Component.translatable("gui.resourcetracker.item_picker.current", source.getDisplayName());
@@ -84,15 +86,44 @@ public final class ItemPickerScreen extends PagedDataScreen {
         }
         String filter = query.toLowerCase(Locale.ROOT).trim();
         List<Choice> filtered = choices.stream().filter(choice -> choice.search().contains(filter)).toList();
+        boolean hasEffects = list.items.stream().anyMatch(item -> item.pinned || item.isManuallyCollected());
+        int rowHeight = hasEffects ? 44 : 32;
+        pageSize = Math.max(1, (height - rowTop - 62) / rowHeight);
         pagination(filtered.size());
         for (int i = page * pageSize; i < Math.min(filtered.size(), (page + 1) * pageSize); i++) {
             Choice choice = filtered.get(i);
-            button(Component.literal(choice.id().equals(source.itemId) ? "\u2713 " : "").append(choice.name()), left, rowTop + (i % pageSize) * 24, contentWidth,
-                    b -> select(choice)).setTooltip(Tooltip.create(Component.translatable(
-                            "gui.resourcetracker.edit.select_item", choice.name()).append("\n").append(choice.id())));
+            addChoice(choice, rowTop + (i % pageSize) * rowHeight);
         }
         if (filtered.isEmpty()) label(Component.translatable("gui.resourcetracker.edit.no_results"), left, rowTop + 4, contentWidth);
         button(CommonComponents.GUI_CANCEL, left, height - 26, contentWidth, b -> onClose());
+    }
+
+    private void addChoice(Choice choice, int y) {
+        var preview = ItemReplacement.preview(list, source, choice.id(), displayMultiplier);
+        var outcome = preview.outcome();
+        boolean current = preview.result() == ItemReplacement.Result.UNCHANGED;
+        boolean overflow = preview.result() == ItemReplacement.Result.OVERFLOW;
+        boolean missing = preview.result() == ItemReplacement.Result.MISSING;
+        Component count = outcome == null
+                ? Component.translatable("gui.resourcetracker.item_picker.quantity", (long) source.targetCount * displayMultiplier)
+                : outcome.quantity();
+        Component detail = overflow ? ReplacementOutcome.overLimit()
+                : missing ? Component.translatable("gui.resourcetracker.edit.replace_missing") : count;
+        var description = Component.literal(choice.name()).append("\n").append(choice.id()).append("\n").append(count);
+        if (overflow || missing) description.append("\n").append(detail);
+        if (preview.result() == ItemReplacement.Result.REPLACED && (outcome.clearsManualMark() || outcome.keepsPin())) {
+            Component effects = outcome.effects();
+            description.append("\n").append(effects);
+            label(effects, left + 6, y + 28, contentWidth - 12).setTextColorUneditable(UiTheme.MUTED);
+        }
+        var option = TrackerButton.builder(Component.literal(choice.name()).append("\n").append(detail), b -> select(choice))
+                .bounds(left, y, contentWidth, 28)
+                .leadingIcon(current ? PngIcons.Icon.CHECK : null)
+                .createNarration(ignored -> description.copy())
+                .tooltip(Tooltip.create(description))
+                .build();
+        option.active = !overflow && !missing;
+        addRenderableWidget(option);
     }
 
     private void select(Choice choice) {

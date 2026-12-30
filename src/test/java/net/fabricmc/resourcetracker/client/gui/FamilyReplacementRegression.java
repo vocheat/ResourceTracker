@@ -60,6 +60,9 @@ public final class FamilyReplacementRegression {
             var preview = FamilyReplacement.preview(list, FamilyReplacement.Family.OAK, FamilyReplacement.Family.SPRUCE);
             check(preview.matched() == shapes.size() + 2 && preview.unmatched() == 0 && !preview.overflow(),
                     "all exact oak shapes have real spruce counterparts");
+            var planks = preview.outcomes().get("minecraft:spruce_planks");
+            check(planks.shownExisting() == 30 && planks.shownIncoming() == 1 && planks.shownTarget() == 31
+                    && planks.keepsPin() && planks.clearsManualMark(), "family preview describes merge and effects");
             check(FamilyReplacement.replace(list, FamilyReplacement.Family.OAK, FamilyReplacement.Family.SPRUCE)
                     == FamilyReplacement.Result.REPLACED, "family replacement accepted");
             check(list.items.getFirst().getItem() == Items.SPRUCE_PLANKS
@@ -92,6 +95,8 @@ public final class FamilyReplacementRegression {
         var leaves = add(list, "oak_leaves", 40);
         var preview = FamilyReplacement.preview(list, FamilyReplacement.Family.OAK, FamilyReplacement.Family.CRIMSON);
         check(preview.matched() == 2 && preview.unmatched() == 2, "nether wood lacks boats and leaves explicitly");
+        check(preview.rows().stream().anyMatch(row -> row.sourceId().equals(boat.itemId) && !row.matched())
+                && preview.outcomes().size() == 2, "skipped boats remain visible outside the replacement totals");
         check(FamilyReplacement.replace(list, FamilyReplacement.Family.OAK, FamilyReplacement.Family.CRIMSON)
                 == FamilyReplacement.Result.REPLACED && list.items.contains(boat) && list.items.contains(leaves),
                 "unsupported shapes stay unchanged during partial replacement");
@@ -119,6 +124,10 @@ public final class FamilyReplacementRegression {
         TrackerConfig.INSTANCE.lists.add(list);
         TrackerHistory.clear();
         try {
+            var blocked = FamilyReplacement.preview(list, FamilyReplacement.Family.OAK, FamilyReplacement.Family.SPRUCE);
+            check(blocked.overflow() && blocked.outcomes().get(destination.itemId).overflow()
+                    && !blocked.outcomes().get("minecraft:spruce_door").overflow(),
+                    "the family preview identifies which output would exceed the limit");
             check(FamilyReplacement.replace(list, FamilyReplacement.Family.OAK, FamilyReplacement.Family.SPRUCE)
                     == FamilyReplacement.Result.OVERFLOW && list.items.equals(List.of(source, door, destination))
                     && destination.isManuallyCollected() && !TrackerHistory.canUndo(list),
@@ -129,6 +138,10 @@ public final class FamilyReplacementRegression {
                     == FamilyReplacement.Result.OVERFLOW && list.items.getFirst() == source,
                     "draft multiplier validates merged actual quantity before mutation");
             destination.targetCount = 8;
+            var scaled = FamilyReplacement.preview(list, FamilyReplacement.Family.OAK, FamilyReplacement.Family.SPRUCE, 3)
+                    .outcomes().get(destination.itemId);
+            check(scaled.shownExisting() == 24 && scaled.shownIncoming() == 6 && scaled.shownTarget() == 30,
+                    "family merging previews both actual targets for three copies");
             check(FamilyReplacement.replace(list, FamilyReplacement.Family.OAK, FamilyReplacement.Family.SPRUCE, 3)
                     == FamilyReplacement.Result.REPLACED && list.items.getFirst().targetCount == 10,
                     "valid draft replacement keeps base quantities unscaled");

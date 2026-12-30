@@ -133,28 +133,36 @@ public final class RecipeOptionsScreen extends PagedDataScreen {
         for (int slot = 0; slot < selected.ingredients().size(); slot++) {
             RecipeIndex.Ingredient ingredient = selected.ingredients().get(slot);
             if (ingredient.options().size() <= 1) continue;
-            String chosen = list.ingredientChoices.get(ingredient.key());
-            if (chosen != null && !ingredient.options().contains(chosen)) chosen = null;
-            String current = chosen;
+            String current = selectedIngredient(list, ingredient);
             int number = slot + 1;
             Component value = current == null ? Component.translatable("gui.resourcetracker.recipe.general") : Component.literal(itemName(current));
-            rows.add(new Row(Component.translatable("gui.resourcetracker.recipe.ingredient", number, value), () -> {
-                List<String> choices = new ArrayList<>(); choices.add(null);
-                choices.addAll(ingredient.options().stream().filter(VersionCompat::isValidItemId).toList());
-                open(new ChoiceScreen<>(this, Component.translatable("gui.resourcetracker.recipe.ingredient_title", number), choices, current,
-                        id -> id == null ? Component.translatable("gui.resourcetracker.recipe.general") : Component.literal(itemName(id)), id -> {
-                            setIngredient(list, selected, ingredient, id);
-                            init();
-                        }));
-            }));
+            rows.add(new Row(Component.translatable("gui.resourcetracker.recipe.ingredient", number, value), () ->
+                    chooseIngredient(this, list, selected, ingredient,
+                            Component.translatable("gui.resourcetracker.recipe.ingredient_title", number))));
             addText(summaryRows, Component.translatable("gui.resourcetracker.recipe.ingredient_effective", ingredientSummary(list, ingredient), ingredient.count()));
             addText(summaryRows, Component.translatable("gui.resourcetracker.recipe.source", ingredientSource(ingredient)));
         }
         rows.addAll(summaryRows);
     }
 
-    static void setIngredient(TrackerConfig.TrackingList list, RecipeIndex.Recipe route,
-                              RecipeIndex.Ingredient ingredient, String id) {
+    static String selectedIngredient(TrackerConfig.TrackingList list, RecipeIndex.Ingredient ingredient) {
+        String chosen = list.ingredientChoices.get(ingredient.key());
+        return chosen != null && ingredient.options().contains(chosen) ? chosen : null;
+    }
+
+    static void chooseIngredient(Screen parent, TrackerConfig.TrackingList list, RecipeIndex.Recipe route,
+                                 RecipeIndex.Ingredient ingredient, Component title) {
+        var minecraft = net.minecraft.client.Minecraft.getInstance();
+        List<String> choices = new ArrayList<>();
+        choices.add(null);
+        ingredient.options().stream().filter(VersionCompat::isValidItemId).forEach(choices::add);
+        VersionCompat.setScreen(minecraft, new ChoiceScreen<>(parent, title, choices, selectedIngredient(list, ingredient),
+                id -> id == null ? Component.translatable("gui.resourcetracker.recipe.general") : Component.literal(itemName(id)),
+                id -> setIngredient(list, route, ingredient, id)));
+    }
+
+    private static void setIngredient(TrackerConfig.TrackingList list, RecipeIndex.Recipe route,
+                                      RecipeIndex.Ingredient ingredient, String id) {
         if (java.util.Objects.equals(list.ingredientChoices.get(ingredient.key()), id)
                 && !list.terminalItems.contains(route.output())) return;
         TrackerHistory.record(list);

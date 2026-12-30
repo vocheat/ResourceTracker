@@ -26,7 +26,7 @@ def load_bundle(path):
         manifest = json.loads(archive.read("gallery.json"))
         body = archive.read("description.md").decode("utf-8")
         gallery = manifest["gallery"]
-        if manifest["project_id"] != PROJECT or not 7 <= len(gallery) <= 10:
+        if manifest["project_id"] != PROJECT or not 5 <= len(gallery) <= 10:
             raise ValueError("Wrong project or gallery size")
         if not 1 <= len(manifest["summary"]) <= 255:
             raise ValueError("Invalid short description")
@@ -34,8 +34,9 @@ def load_bundle(path):
         if len(set(files)) != len(files) or not all(re.fullmatch(r"[\w-]+\.png", f) for f in files):
             raise ValueError("Invalid or duplicate screenshot names")
         references = re.findall(r"!\[[^\]]*\]\(images/([^\s)]+)\)", body)
-        if sorted(references) != sorted(files):
-            raise ValueError("Description must use each selected screenshot once")
+        # The gallery can include more examples than the shorter project description.
+        if not references or len(set(references)) != len(references) or not set(references).issubset(files):
+            raise ValueError("Use one or more gallery screenshots in the description, each at most once")
         images = {}
         for entry in gallery:
             data = archive.read("images/" + entry["file"])

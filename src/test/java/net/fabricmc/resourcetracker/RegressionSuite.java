@@ -17,6 +17,7 @@ public final class RegressionSuite {
         net.fabricmc.resourcetracker.model.CompletionRegression.main(new String[0]);
         net.fabricmc.resourcetracker.model.CountFormatterRegression.main(new String[0]);
         net.fabricmc.resourcetracker.model.HudPlacementRegression.main(new String[0]);
+        net.fabricmc.resourcetracker.model.HudLayoutRegression.main(new String[0]);
         net.fabricmc.resourcetracker.localization.LocalizationRegression.main(new String[0]);
         completion();
         units();
@@ -29,6 +30,7 @@ public final class RegressionSuite {
         ImportRegressionTest.main(new String[]{"--minecraft"});
         net.fabricmc.resourcetracker.importing.BlockMaterialResolverRegression.main(new String[0]);
         net.fabricmc.resourcetracker.client.gui.ItemReplacementRegression.main(new String[0]);
+        net.fabricmc.resourcetracker.client.gui.QuickAddRegression.main(new String[0]);
         net.fabricmc.resourcetracker.client.gui.FamilyReplacementRegression.main(new String[0]);
         net.fabricmc.resourcetracker.config.DraftHistoryRegression.main(new String[0]);
         AreaSelectionRegression.main(new String[0]);

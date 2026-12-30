@@ -65,8 +65,27 @@ public final class FamilyReplacement {
     public record Row(String sourceId, String targetId, int count) {
         public boolean matched() { return targetId != null; }
     }
-    public record Preview(List<Row> rows, int matched, int unmatched, boolean overflow) { }
+    public record Preview(List<Row> rows, Map<String, ReplacementOutcome> outcomes,
+                          int matched, int unmatched, boolean overflow) { }
     public enum Result { REPLACED, UNCHANGED, OVERFLOW }
+
+    private static final class Totals {
+        private long existingCount;
+        private long incomingCount;
+        private boolean clearsManualMark;
+        private boolean keepsPin;
+
+        void add(TrackerConfig.TrackedItem item, boolean incoming) {
+            if (incoming) incomingCount += item.targetCount;
+            else existingCount += item.targetCount;
+            clearsManualMark |= item.isManuallyCollected();
+            keepsPin |= item.pinned;
+        }
+
+        ReplacementOutcome outcome(int displayMultiplier) {
+            return new ReplacementOutcome(existingCount, incomingCount, displayMultiplier, clearsManualMark, keepsPin);
+        }
+    }
 
     private FamilyReplacement() { }
 
@@ -95,9 +114,9 @@ public final class FamilyReplacement {
 
     private static Preview preview(TrackerConfig.TrackingList list, Family source, Family target,
                                    Predicate<String> exists, int displayMultiplier) {
-        if (source == null || target == null || source == target) return new Preview(List.of(), 0, 0, false);
+        if (source == null || target == null || source == target) return new Preview(List.of(), Map.of(), 0, 0, false);
         List<Row> rows = new ArrayList<>();
-        Map<String, Long> totals = new LinkedHashMap<>();
+        Map<String, Totals> totals = new LinkedHashMap<>();
         int matched = 0;
         for (var item : list.items) {
             String shape = source.shape(item.itemId);
@@ -107,15 +126,17 @@ public final class FamilyReplacement {
             rows.add(new Row(item.itemId, counterpart, item.targetCount));
             if (counterpart != null) {
                 matched++;
-                totals.merge(counterpart, (long) item.targetCount, Long::sum);
+                totals.computeIfAbsent(counterpart, id -> new Totals()).add(item, true);
             }
         }
         for (var item : list.items) {
-            if (totals.containsKey(item.itemId)) totals.merge(item.itemId, (long) item.targetCount, Long::sum);
+            Totals destination = totals.get(item.itemId);
+            if (destination != null) destination.add(item, false);
         }
-        boolean overflow = displayMultiplier < 1 || totals.values().stream().anyMatch(value -> value < 1
-                || value > TrackerConfig.MAX_TARGET_COUNT / displayMultiplier);
-        return new Preview(List.copyOf(rows), matched, rows.size() - matched, overflow);
+        Map<String, ReplacementOutcome> outcomes = new LinkedHashMap<>();
+        totals.forEach((id, destination) -> outcomes.put(id, destination.outcome(displayMultiplier)));
+        boolean overflow = displayMultiplier < 1 || outcomes.values().stream().anyMatch(ReplacementOutcome::overflow);
+        return new Preview(List.copyOf(rows), Map.copyOf(outcomes), matched, rows.size() - matched, overflow);
     }
 
     public static Result replace(TrackerConfig.TrackingList list, Family source, Family target) {
@@ -129,21 +150,17 @@ public final class FamilyReplacement {
         if (preview.matched() == 0) return Result.UNCHANGED;
         Map<String, String> replacements = new LinkedHashMap<>();
         for (Row row : preview.rows()) if (row.matched()) replacements.put(row.sourceId(), row.targetId());
-        Set<String> affected = new LinkedHashSet<>(replacements.values());
-        Map<String, TrackerConfig.TrackedItem> merged = new LinkedHashMap<>();
-        for (var item : list.items) {
-            String id = replacements.getOrDefault(item.itemId, item.itemId);
-            if (!affected.contains(id)) continue;
-            var result = merged.computeIfAbsent(id, ignored -> new TrackerConfig.TrackedItem(id, 0));
-            result.targetCount += item.targetCount;
-            result.pinned |= item.pinned;
-        }
         List<TrackerConfig.TrackedItem> result = new ArrayList<>();
         Set<String> inserted = new LinkedHashSet<>();
         for (var item : list.items) {
             String id = replacements.getOrDefault(item.itemId, item.itemId);
-            if (!affected.contains(id)) result.add(item);
-            else if (inserted.add(id)) result.add(merged.get(id));
+            ReplacementOutcome outcome = preview.outcomes().get(id);
+            if (outcome == null) result.add(item);
+            else if (inserted.add(id)) {
+                var replacement = new TrackerConfig.TrackedItem(id, (int) outcome.baseTarget());
+                replacement.pinned = outcome.keepsPin();
+                result.add(replacement);
+            }
         }
         TrackerHistory.record(list);
         list.items = result;

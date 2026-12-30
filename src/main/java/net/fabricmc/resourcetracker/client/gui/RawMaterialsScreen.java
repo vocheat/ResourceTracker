@@ -54,15 +54,15 @@ public final class RawMaterialsScreen extends PagedDataScreen {
         for (int i = page * pageSize; i < Math.min(items.size(), (page + 1) * pageSize); i++) {
             TrackerConfig.TrackedItem item = items.get(i);
             int y = rowTop + (i % pageSize) * 24;
-            String status = quantity(item);
-            String full = item.getDisplayName() + " — " + status + ", "
-                    + Component.translatable("gui.resourcetracker.raw.manual", state(item.isManuallyCollected())).getString() + ", "
+            String status = Component.translatable("gui.resourcetracker.raw.accounted",
+                    format(item, Math.min(item.cachedCount, item.targetCount)), format(item, item.targetCount)).getString();
+            String marks = Component.translatable("gui.resourcetracker.raw.manual", state(item.isManuallyCollected())).getString() + ", "
                     + Component.translatable("gui.resourcetracker.raw.pinned", state(item.pinned)).getString();
+            String full = item.getDisplayName() + " — " + GatheringUi.quantityDetails(item).getString() + ", " + marks;
             String indicators = (item.itemId.equals(view.selectedItemId) ? "▶ " : "")
                     + (item.pinned ? "★ " : "");
-            var help = Component.literal(full);
-            Component details = GatheringUi.details(list, item);
-            if (details != null && !details.getString().isBlank()) help.append("\n").append(details);
+            var help = Component.literal(item.getDisplayName()).append("\n").append(GatheringUi.details(list, item))
+                    .append("\n").append(marks);
             TrackerButton.Builder row = TrackerButton.builder(Component.empty(), b -> {
                 view.selectedItemId = item.itemId;
                 if (wide) init(); else open(new DetailScreen(this, list, item));
@@ -93,7 +93,8 @@ public final class RawMaterialsScreen extends PagedDataScreen {
 
     private void selectedControls(TrackerConfig.TrackedItem item, int x, int y, int w) {
         label(Component.literal(item.getDisplayName()), x, y, w);
-        label(Component.literal(quantity(item)), x, y + 18, w);
+        label(GatheringUi.accounted(item), x, y + 14, w);
+        label(Component.translatable("gui.resourcetracker.raw.deficit", GatheringUi.deficit(item)), x, y + 27, w);
         ((TrackerButton) button(Component.translatable("gui.resourcetracker.raw.manual", state(item.isManuallyCollected())), x, y + 40, w,
                 b -> { TrackerHistory.record(list); item.toggleCollected(); changed(); init(); }))
                 .setLeadingIcon(item.isManuallyCollected() ? PngIcons.Icon.CHECK : null)
@@ -109,12 +110,8 @@ public final class RawMaterialsScreen extends PagedDataScreen {
     private static TrackerConfig.TrackedItem selectedItem(TrackerConfig.TrackingList list, String id) {
         return list.getRawItems().stream().filter(item -> item.itemId.equals(id)).findFirst().orElse(null);
     }
-    private String quantity(TrackerConfig.TrackedItem item) {
-        return format(item, Math.min(item.cachedCount, item.targetCount)) + " / " + format(item, item.targetCount);
-    }
     private String format(TrackerConfig.TrackedItem item, int count) {
-        if (!item.isValid()) return Integer.toString(count);
-        return HudRenderCache.formatCount(list, item, count);
+        return item.isValid() ? HudRenderCache.formatCount(list, item, count) : Integer.toString(count);
     }
     @Override public void tick() { super.tick(); if (displayedItems != list.getRawItems()) init(); }
 
@@ -134,8 +131,7 @@ public final class RawMaterialsScreen extends PagedDataScreen {
             TrackerConfig.TrackedItem item = selectedItem(list, id);
             if (item == null) label(Component.translatable("gui.resourcetracker.raw.absent"), left, 40, contentWidth);
             else {
-                RawMaterialsScreen owner = (RawMaterialsScreen) parent;
-                label(Component.literal(owner.quantity(item)), left, 38, contentWidth);
+                label(GatheringUi.quantityDetails(item), left, 38, contentWidth);
                 ((TrackerButton) button(Component.translatable("gui.resourcetracker.raw.manual", state(item.isManuallyCollected())), left, 62, contentWidth,
                         b -> { TrackerHistory.record(list); item.toggleCollected(); changed(); init(); }))
                         .setLeadingIcon(item.isManuallyCollected() ? PngIcons.Icon.CHECK : null)

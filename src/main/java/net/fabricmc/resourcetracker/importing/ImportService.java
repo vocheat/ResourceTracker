@@ -13,6 +13,7 @@ import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -40,27 +41,38 @@ public final class ImportService {
     static ImportResult read(Path path, Environment environment) throws IOException {
         checkInterrupted();
         Path source = path.toAbsolutePath().normalize();
+        BasicFileAttributes attributes = Files.readAttributes(source, BasicFileAttributes.class);
+        if (!attributes.isRegularFile()) throw new IOException("Import source is not a regular file: " + source);
         String fileName = source.getFileName().toString();
         String name = fileName.replaceFirst("(?i)\\.(litematic|json|txt)$", "");
-        if (!Files.isRegularFile(source)) throw new IOException("Import source is not a regular file: " + source);
+        try (InputStream input = Files.newInputStream(source)) {
+            return parse(input, attributes.size(), source, fileName, name, environment);
+        }
+    }
+
+    private static ImportResult parse(InputStream input, long size, Path source, String fileName, String name,
+                                      Environment environment) throws InterruptedIOException {
         List<String> diagnostics = new ArrayList<>();
         Map<String, Integer> materials = new LinkedHashMap<>();
         try {
             String extension = fileName.toLowerCase(Locale.ROOT);
-            if (extension.endsWith(".litematic")) name = litematic(source, name, materials, diagnostics, environment);
-            else if (extension.endsWith(".json")) name = json(source, name, materials, environment);
-            else if (extension.endsWith(".txt")) name = text(source, name, materials, environment);
+            if (extension.endsWith(".litematic")) name = litematic(input, size, name, materials, diagnostics, environment);
+            else if (extension.endsWith(".json")) name = json(input, size, name, materials, environment);
+            else if (extension.endsWith(".txt")) name = text(input, size, name, materials, environment);
             else throw new IOException("Unsupported file type; choose .litematic, .json or .txt");
             if (materials.isEmpty()) throw new IOException("The file contains no importable materials");
             return new ImportResult(name, source, materials, diagnostics, true);
+        } catch (InterruptedIOException exception) {
+            throw exception;
         } catch (IOException | IllegalArgumentException | ArithmeticException exception) {
             diagnostics.add(exception.getMessage() == null ? "Malformed import file" : exception.getMessage());
             return new ImportResult(name, source, Map.of(), diagnostics, false);
         }
     }
 
-    private static String text(Path path, String name, Map<String, Integer> materials, Environment environment) throws IOException {
-        String content = textContent(path);
+    private static String text(InputStream input, long size, String name, Map<String, Integer> materials,
+                               Environment environment) throws IOException {
+        String content = textContent(input, size);
         boolean inItems = false;
         boolean sawItems = false;
         boolean header = true;
@@ -96,9 +108,10 @@ public final class ImportService {
         return name;
     }
 
-    private static String json(Path path, String name, Map<String, Integer> materials, Environment environment) throws IOException {
+    private static String json(InputStream input, long size, String name, Map<String, Integer> materials,
+                               Environment environment) throws IOException {
         JsonElement parsed;
-        try { parsed = JsonParser.parseString(textContent(path)); }
+        try { parsed = JsonParser.parseString(textContent(input, size)); }
         catch (RuntimeException exception) { throw new IOException("Malformed materials JSON: " + exception.getMessage()); }
         if (!parsed.isJsonObject()) throw new IOException("Materials JSON root must be an object");
         JsonObject root = parsed.getAsJsonObject();
@@ -145,26 +158,24 @@ public final class ImportService {
         }
     }
 
-    private static String textContent(Path path) throws IOException {
-        if (Files.size(path) > MAX_TEXT_BYTES) throw new IOException("Text import exceeds 16 MiB limit");
-        try (InputStream input = Files.newInputStream(path)) {
-            ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-            byte[] buffer = new byte[8192];
-            int count;
-            while ((count = input.read(buffer)) != -1) {
-                checkInterrupted();
-                if ((long) bytes.size() + count > MAX_TEXT_BYTES) throw new IOException("Text import exceeds 16 MiB limit");
-                bytes.write(buffer, 0, count);
-            }
-            return bytes.toString(StandardCharsets.UTF_8);
+    private static String textContent(InputStream input, long size) throws IOException {
+        if (size > MAX_TEXT_BYTES) throw new IOException("Text import exceeds 16 MiB limit");
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        byte[] buffer = new byte[8192];
+        int count;
+        while ((count = input.read(buffer)) != -1) {
+            checkInterrupted();
+            if ((long) bytes.size() + count > MAX_TEXT_BYTES) throw new IOException("Text import exceeds 16 MiB limit");
+            bytes.write(buffer, 0, count);
         }
+        return bytes.toString(StandardCharsets.UTF_8);
     }
 
-    private static String litematic(Path path, String name, Map<String, Integer> materials,
+    private static String litematic(InputStream source, long compressedSize, String name, Map<String, Integer> materials,
                                     List<String> diagnostics, Environment environment) throws IOException {
-        if (Files.size(path) > BoundedNbtReader.MAX_BYTES) throw new IOException("Compressed schematic exceeds 256 MiB limit");
+        if (compressedSize > BoundedNbtReader.MAX_BYTES) throw new IOException("Compressed schematic exceeds 256 MiB limit");
         Map<String, Object> root;
-        try (InputStream file = Files.newInputStream(path); InputStream input = new GZIPInputStream(file)) {
+        try (InputStream input = new GZIPInputStream(source)) {
             root = BoundedNbtReader.read(input);
         }
         int format = integer(root.get("Version"), "Version");

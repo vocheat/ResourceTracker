@@ -11,9 +11,9 @@ import net.minecraft.client.gui.components.Tooltip;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.network.chat.Component;
 
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 
@@ -28,16 +28,12 @@ public final class AreaListScreen extends PagedDataScreen {
     private final ResourceViewState view = new ResourceViewState();
     private boolean detail;
     private boolean focusSearch;
+    private boolean focusActions;
     private EditBox searchField;
     private EditBox nameField;
-    private EditBox multiplierField;
-    private EditBox help;
-    private String helpDetails;
-    private Button applyMultiplier;
     private Button undoButton;
     private Button accept;
     private int multiplier = 1;
-    private String multiplierText = "1";
     private boolean undoShortcutDown;
 
     public AreaListScreen(AreaScan scan, ClientLevel level, String contextKey) {
@@ -50,10 +46,7 @@ public final class AreaListScreen extends PagedDataScreen {
         draft = TrackerConfig.createList(Component.translatable("gui.resourcetracker.area.default_name").getString());
         scan.materials().forEach((id, count) -> draft.items.add(new TrackerConfig.TrackedItem(id, count)));
         draft.items.sort(Comparator.comparing(TrackerConfig.TrackedItem::getDisplayName, String.CASE_INSENSITIVE_ORDER));
-        TrackerHistory.registerDraft(draft, () -> multiplier, value -> {
-            multiplier = value;
-            multiplierText = Integer.toString(value);
-        });
+        TrackerHistory.registerDraft(draft, () -> multiplier, value -> multiplier = value);
     }
 
     @Override
@@ -65,9 +58,9 @@ public final class AreaListScreen extends PagedDataScreen {
         layout(108, Component.translatable("gui.resourcetracker.draft.title"));
         showPanel();
         undoShortcutDown = minecraft != null && VersionCompat.isUndoPressed(minecraft);
-        multiplierField = null;
-        applyMultiplier = null;
-        EditBox name = new EditBox(font, left, 30, contentWidth, 20,
+        Component details = Component.translatable("gui.resourcetracker.draft.details");
+        int detailsWidth = Math.max(70, font.width(details) + 12);
+        EditBox name = new EditBox(font, left, 30, contentWidth - detailsWidth - 6, 20,
                 Component.translatable("gui.resourcetracker.edit.list_name"));
         name.setMaxLength(120);
         name.setValue(draft.name);
@@ -76,15 +69,28 @@ public final class AreaListScreen extends PagedDataScreen {
         addRenderableWidget(name);
         nameField = name;
         name.setCursorPosition(Math.min(nameCursor, draft.name.length()));
-        help = label(Component.empty(), left, 58, contentWidth - 76);
-        helpDetails = null;
-        button(Component.translatable("gui.resourcetracker.draft.details"), left + contentWidth - 70, 54, 70,
-                b -> showNotes());
+        button(details, left + contentWidth - detailsWidth, 30, detailsWidth, b -> showNotes());
+        long total = draft.items.stream().mapToLong(this::scaledCount).sum();
+        int summaryBottom = wrappedLabel(Component.translatable("gui.resourcetracker.draft.area_totals",
+                draft.items.size(), multiplier, total), left, 58, contentWidth - 2, UiTheme.TEXT);
+        if (skippedBlocks > 0) {
+            Component warning = Component.translatable("gui.resourcetracker.area.skipped_short", skippedBlocks);
+            EditBox skipped = label(warning, left, summaryBottom + 2, contentWidth);
+            skipped.setTextColorUneditable(UiTheme.DANGER);
+            StringBuilder description = new StringBuilder(
+                    Component.translatable("gui.resourcetracker.area.skipped", skippedBlocks).getString());
+            unsupported.forEach((id, count) -> description.append('\n').append(id).append(" × ").append(count));
+            skipped.setTooltip(Tooltip.create(Component.literal(description.toString())));
+            summaryBottom += 14;
+        }
+        int searchTop = summaryBottom + 10;
+        rowTop = searchTop + 28;
+        pageSize = Math.max(1, (height - rowTop - 62) / 24);
         TrackerConfig.TrackedItem selected = draft.items.stream()
                 .filter(item -> item.itemId.equals(view.selectedItemId)).findFirst().orElse(null);
         boolean wide = contentWidth >= 540;
         if (detail && !wide && selected != null) {
-            button(Component.translatable("gui.resourcetracker.compact.back_resources"), left, 80, contentWidth,
+            button(Component.translatable("gui.resourcetracker.compact.back_resources"), left, searchTop, contentWidth,
                     b -> { detail = false; init(); });
             selectedPanel(selected, left, rowTop, contentWidth);
         } else {
@@ -96,15 +102,17 @@ public final class AreaListScreen extends PagedDataScreen {
                 rowTop += 24;
                 pageSize = Math.max(1, (height - rowTop - 62) / 24);
             }
-            searchField = DraftMaterialsTable.search(this, view, left, 80,
+            searchField = DraftMaterialsTable.search(this, view, left, searchTop,
                     separateActions ? contentWidth : contentWidth - actionWidth - 6, () -> {
                 focusSearch = true;
                 if (minecraft != null) minecraft.execute(this::init);
             });
             searchField.setCursorPosition(Math.min(cursor, view.query.length()));
             if (searching || focusSearch) setFocused(searchField);
-            button(actions, separateActions ? left : left + contentWidth - actionWidth,
-                    separateActions ? 104 : 80, separateActions ? contentWidth : actionWidth, b -> showActions());
+            Button actionsButton = button(actions, separateActions ? left : left + contentWidth - actionWidth,
+                    separateActions ? searchTop + 24 : searchTop,
+                    separateActions ? contentWidth : actionWidth, b -> showActions());
+            if (focusActions) setFocused(actionsButton);
             int tableWidth = wide ? contentWidth - 192 : contentWidth;
             DraftMaterialsTable.rows(this, draft.items, view, tableWidth,
                     DraftMaterialsTable.Capability.SELECT_RESOURCE,
@@ -123,25 +131,30 @@ public final class AreaListScreen extends PagedDataScreen {
         accept = button(Component.translatable("gui.resourcetracker.area.create"), left, height - 26, half, b -> create());
         button(Component.translatable("gui.cancel"), left + half + 6, height - 26, contentWidth - half - 6, b -> onClose());
         updateControls();
-        if (naming) setFocused(nameField);
+        if (naming && !focusActions) setFocused(nameField);
+        focusActions = false;
     }
 
     private void selectedPanel(TrackerConfig.TrackedItem selected, int x, int y, int w) {
         label(Component.literal(selected.getDisplayName()), x, y, w);
         label(Component.literal("× " + scaledCount(selected)), x, y + 14, w);
-        int next = y + 24;
-        button(Component.translatable("gui.resourcetracker.compact.replace"), x, next + 8, w, b -> {
+        boolean sideBySide = y + 78 > height - 52;
+        int replaceWidth = sideBySide ? (w - 6) / 2 : w;
+        Component replace = Component.translatable("gui.resourcetracker.compact.replace");
+        button(replace, x, y + 32, replaceWidth, b -> {
             if (validSession()) VersionCompat.setScreen(minecraft, new ItemPickerScreen(this, draft, selected,
                     () -> { view.selectedItemId = null; detail = false; }, multiplier));
-        });
-        button(Component.translatable("gui.resourcetracker.compact.remove_resource"), x, next + 34, w, b -> {
+        }).setTooltip(Tooltip.create(replace));
+        int removeOffset = sideBySide ? replaceWidth + 6 : 0;
+        Component remove = Component.translatable("gui.resourcetracker.compact.remove_resource");
+        button(remove, x + removeOffset, sideBySide ? y + 32 : y + 58, w - removeOffset, b -> {
             if (!validSession()) return;
             TrackerHistory.record(draft);
             draft.items.remove(selected);
             view.selectedItemId = null;
             detail = false;
             init();
-        });
+        }).setTooltip(Tooltip.create(remove));
     }
 
     private void showActions() {
@@ -157,7 +170,7 @@ public final class AreaListScreen extends PagedDataScreen {
     }
 
     private void showNotes() {
-        List<Component> notes = new java.util.ArrayList<>();
+        List<Component> notes = new ArrayList<>();
         notes.add(Component.translatable("gui.resourcetracker.area.summary_copies", scannedBlocks, draft.items.size(), multiplier));
         notes.add(Component.translatable("gui.resourcetracker.area.edit_hint"));
         if (skippedBlocks > 0) notes.add(Component.translatable("gui.resourcetracker.area.skipped", skippedBlocks));
@@ -167,41 +180,91 @@ public final class AreaListScreen extends PagedDataScreen {
     }
 
     private final class MultiplierScreen extends PagedDataScreen {
-        MultiplierScreen() { super(AreaListScreen.this, Component.translatable("gui.resourcetracker.area.multiplier")); }
-        @Override protected void init() {
-            layout(120);
-            wrappedLabel(Component.translatable("gui.resourcetracker.area.multiplier_hint"), left, 32, contentWidth, UiTheme.MUTED);
-            multiplierField = new EditBox(font, left, 74, contentWidth, 20, title);
-            multiplierField.setMaxLength(10);
-            multiplierField.setValue(multiplierText);
-            addRenderableWidget(multiplierField);
-            EditBox status = label(Component.empty(), left, 104, contentWidth);
-            applyMultiplier = button(Component.translatable("gui.resourcetracker.area.apply_multiplier"), left, height - 52,
-                    contentWidth, b -> { AreaListScreen.this.applyMultiplier(); onClose(); });
-            Runnable update = () -> {
-                Integer requested = requestedMultiplier();
-                applyMultiplier.active = validSession() && requested != null && fits(requested) && requested != multiplier;
-                Component message = requested == null ? Component.translatable("gui.resourcetracker.area.invalid_multiplier")
-                        : !fits(requested) ? Component.translatable("gui.resourcetracker.edit.replace_overflow", TrackerConfig.MAX_TARGET_COUNT)
-                        : Component.translatable("gui.resourcetracker.draft.multiplier_status", multiplier, multiplierText);
-                status.setValue(message.getString());
-                status.setCursorPosition(0);
-                status.setHighlightPos(0);
-                status.setTooltip(Tooltip.create(message));
-                status.setTextColorUneditable(requested == null || !fits(requested) ? UiTheme.DANGER : UiTheme.TEXT);
-            };
-            multiplierField.setResponder(value -> { multiplierText = value; update.run(); });
-            button(Component.translatable("gui.back"), left, height - 26, contentWidth, b -> onClose());
-            update.run();
-            setFocused(multiplierField);
+        private EditBox field;
+        private EditBox status;
+        private Button applyButton;
+
+        MultiplierScreen() {
+            super(AreaListScreen.this, Component.translatable("gui.resourcetracker.area.multiplier")
+                    .append(Integer.toString(AreaListScreen.this.multiplier)));
         }
+
+        @Override protected void init() {
+            boolean firstOpen = field == null;
+            String value = firstOpen ? Integer.toString(multiplier) : field.getValue();
+            layout(height);
+            showPanel();
+            int hintBottom = wrappedLabel(Component.translatable("gui.resourcetracker.area.multiplier_hint"),
+                    left, 32, contentWidth, UiTheme.MUTED);
+            int fieldTop = Math.max(74, hintBottom + 6);
+            field = new EditBox(font, left, fieldTop, contentWidth, 20,
+                    Component.translatable("gui.resourcetracker.area.multiplier"));
+            // Keep an extra digit so pasting an oversized value cannot make it valid by truncation.
+            field.setMaxLength(11);
+            field.setValue(value);
+            addRenderableWidget(field);
+            status = label(Component.empty(), left, fieldTop + 28, contentWidth);
+            applyButton = button(Component.translatable("gui.resourcetracker.area.apply_multiplier"), left, height - 52,
+                    contentWidth, b -> apply());
+            button(Component.translatable("gui.cancel"), left, height - 26, contentWidth, b -> onClose());
+            field.setResponder(text -> updateInput());
+            updateInput();
+            setFocused(field);
+            if (firstOpen) field.setHighlightPos(0);
+        }
+
+        private Integer requestedMultiplier() {
+            if (field.getValue().length() > 10) return null;
+            try {
+                int value = Integer.parseInt(field.getValue());
+                return value > 0 ? value : null;
+            } catch (NumberFormatException ignored) {
+                return null;
+            }
+        }
+
+        private void updateInput() {
+            Integer requested = requestedMultiplier();
+            boolean valid = requested != null && fits(requested);
+            applyButton.active = validSession() && valid && requested != multiplier;
+            Component message;
+            if (requested == null) {
+                message = Component.translatable("gui.resourcetracker.area.invalid_multiplier");
+            } else if (!valid) {
+                message = Component.translatable("gui.resourcetracker.area.multiplier_overflow", TrackerConfig.MAX_TARGET_COUNT);
+            } else {
+                long baseTotal = draft.items.stream().mapToLong(item -> item.targetCount).sum();
+                message = Component.translatable("gui.resourcetracker.area.multiplier_preview",
+                        baseTotal * multiplier, baseTotal * requested);
+            }
+            status.setValue(message.getString());
+            status.setCursorPosition(0);
+            status.setHighlightPos(0);
+            status.setTooltip(Tooltip.create(message));
+            status.setTextColorUneditable(valid ? UiTheme.TEXT : UiTheme.DANGER);
+        }
+
+        private void apply() {
+            Integer requested = requestedMultiplier();
+            if (!validSession() || requested == null || requested == multiplier || !fits(requested)) return;
+            TrackerHistory.record(draft);
+            multiplier = requested;
+            onClose();
+        }
+
+        @Override public void onClose() {
+            focusActions = true;
+            super.onClose();
+        }
+
         @Override public void tick() {
-            if (!validSession()) VersionCompat.setScreen(minecraft, null);
+            if (!validSession()) AreaListScreen.this.onClose();
             else super.tick();
         }
+
         @Override protected boolean editorKeyPressed(int keyCode) {
-            if ((keyCode == 257 || keyCode == 335) && getFocused() == multiplierField) {
-                if (applyMultiplier.active) { AreaListScreen.this.applyMultiplier(); onClose(); }
+            if ((keyCode == 257 || keyCode == 335) && getFocused() == field) {
+                apply();
                 return true;
             }
             return false;
@@ -217,61 +280,19 @@ public final class AreaListScreen extends PagedDataScreen {
         return (long) item.targetCount * multiplier;
     }
 
-    private Integer requestedMultiplier() {
-        try {
-            int value = Integer.parseInt(multiplierText);
-            return value > 0 ? value : null;
-        } catch (NumberFormatException ignored) {
-            return null;
-        }
-    }
-
     private boolean fits(int value) {
         return draft.items.stream().allMatch(item -> item.targetCount > 0
                 && item.targetCount <= TrackerConfig.MAX_TARGET_COUNT / value);
     }
 
     private void updateControls() {
-        Integer requested = requestedMultiplier();
-        boolean valid = requested != null && fits(requested);
-        boolean pending = requested != null && requested != multiplier;
-        if (applyMultiplier != null) applyMultiplier.active = validSession() && valid && pending;
         if (undoButton != null) undoButton.active = TrackerHistory.canUndo(draft);
-        if (accept != null) accept.active = validSession() && !TrackerConfig.isGlobalWriteBlocked()
-                && !draft.name.isBlank() && !draft.items.isEmpty() && valid && !pending;
-        if (help == null) return;
-        Component hint;
-        if (requested == null) {
-            hint = Component.translatable("gui.resourcetracker.area.invalid_multiplier");
-        } else if (!valid) {
-            hint = Component.translatable("gui.resourcetracker.edit.replace_overflow", TrackerConfig.MAX_TARGET_COUNT);
-        } else if (pending) {
-            hint = Component.translatable("gui.resourcetracker.draft.multiplier_status", multiplier, requested);
-        } else if (skippedBlocks > 0) {
-            hint = Component.translatable("gui.resourcetracker.area.skipped", skippedBlocks);
-        } else {
-            hint = Component.translatable("gui.resourcetracker.area.summary_copies", scannedBlocks, draft.items.size(), multiplier);
-        }
-        StringBuilder details = new StringBuilder(hint.getString());
-        unsupported.forEach((id, count) -> details.append('\n').append(id).append(" × ").append(count));
-        String text = details.toString();
-        if (!text.equals(helpDetails)) {
-            helpDetails = text;
-            help.setValue(hint.getString());
-            help.setCursorPosition(0);
-            help.setHighlightPos(0);
-            help.setTextColorUneditable(valid ? UiTheme.TEXT : 0xFFFF7777);
-            help.setTooltip(Tooltip.create(Component.literal(text)));
-        }
+        if (accept != null) accept.active = canCreate();
     }
 
-    private void applyMultiplier() {
-        Integer requested = requestedMultiplier();
-        if (!validSession() || requested == null || requested == multiplier || !fits(requested)) return;
-        TrackerHistory.record(draft);
-        multiplier = requested;
-        multiplierText = Integer.toString(multiplier);
-        init();
+    private boolean canCreate() {
+        return validSession() && !TrackerConfig.isGlobalWriteBlocked()
+                && !draft.name.isBlank() && !draft.items.isEmpty() && fits(multiplier);
     }
 
     private void undo() {
@@ -279,8 +300,7 @@ public final class AreaListScreen extends PagedDataScreen {
     }
 
     private void create() {
-        updateControls();
-        if (!accept.active) return;
+        if (!canCreate()) return;
         // Prevalidated targets are committed once, after all draft edits and multiplier changes.
         for (TrackerConfig.TrackedItem item : draft.items) item.setTargetCount((int) scaledCount(item));
         draft.name = draft.name.trim();

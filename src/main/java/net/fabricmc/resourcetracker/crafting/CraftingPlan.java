@@ -38,7 +38,7 @@ public final class CraftingPlan {
     }
 
     /** Link a displayed requirement to the actual recipe slot, including intermediate items. */
-    public record Use(RecipeIndex.Recipe recipe, RecipeIndex.Ingredient ingredient) { }
+    public record Use(RecipeIndex.Recipe recipe, RecipeIndex.Ingredient ingredient, long plannedOutput) { }
 
     public record Option(String itemId, List<RecipeIndex.Recipe> recipes,
                          String selectedRecipeId, boolean stopped, boolean defaultStopped) {
@@ -212,7 +212,7 @@ public final class CraftingPlan {
                         if (gathering) {
                             boolean grouped = ingredient.grouped();
                             String id = grouped ? groupId(ingredient.alternatives()) : ingredient.chosen();
-                            uses.computeIfAbsent(id, ignored -> new ArrayList<>()).add(new Use(recipe, ingredient.slot()));
+                            uses.computeIfAbsent(id, ignored -> new ArrayList<>()).add(new Use(recipe, ingredient.slot(), output));
                             if (grouped) {
                                 flexible.merge(ingredient.alternatives(), count, Math::addExact);
                                 continue;

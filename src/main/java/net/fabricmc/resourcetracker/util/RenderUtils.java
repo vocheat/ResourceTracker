@@ -26,7 +26,6 @@ package net.fabricmc.resourcetracker.util;
 
 import net.fabricmc.resourcetracker.client.gui.UiTheme;
 import net.fabricmc.resourcetracker.compat.VersionCompat;
-import net.fabricmc.resourcetracker.config.TrackerConfig;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.network.chat.Component;
@@ -121,31 +120,5 @@ public class RenderUtils {
             return cachedNeedPrefix + (target - current);
         }
         return current + " / " + target;
-    }
-
-    /**
-     * Calculates the number of columns and items-per-column for a tracking list.
-     * Returns int[]{numColumns, itemsPerColumn}.
-     */
-    public static int[] calculateColumnLayout(TrackerConfig.TrackingList list, int itemCount,
-            int screenHeight, int headerHeight, int padding, int itemRowHeight) {
-        if (itemCount <= 0) {
-            return new int[]{1, 0};
-        }
-        int configuredColumns = TrackerConfig.clampColumns(list.columns);
-        if (configuredColumns > 0) {
-            int numColumns = configuredColumns;
-            int itemsPerColumn = (int) Math.ceil((double) itemCount / numColumns);
-            return new int[]{numColumns, itemsPerColumn};
-        }
-        float scale = TrackerConfig.clampScale(list.scale);
-        int availH = (int) ((screenHeight - list.y) / scale) - headerHeight - padding;
-        int maxPerCol = Math.max(1, availH / itemRowHeight);
-        if (itemCount <= maxPerCol) {
-            return new int[]{1, itemCount};
-        }
-        int numColumns = (int) Math.ceil((double) itemCount / maxPerCol);
-        int itemsPerColumn = (int) Math.ceil((double) itemCount / numColumns);
-        return new int[]{numColumns, itemsPerColumn};
     }
 }

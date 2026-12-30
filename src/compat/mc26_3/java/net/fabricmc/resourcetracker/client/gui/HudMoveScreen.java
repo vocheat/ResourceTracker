@@ -1,6 +1,5 @@
 package net.fabricmc.resourcetracker.client.gui;
 
-import com.mojang.blaze3d.platform.InputConstants;
 import net.fabricmc.resourcetracker.client.ResourceTrackerClient;
 import net.fabricmc.resourcetracker.client.render.HudRenderModel;
 import net.fabricmc.resourcetracker.client.render.HudRenderer;
@@ -10,20 +9,21 @@ import net.fabricmc.resourcetracker.model.HudPlacement;
 import net.fabricmc.resourcetracker.util.RenderUtils;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.screens.Screen;
-import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.network.chat.Component;
 
+import java.util.StringJoiner;
+
 /** Screen for repositioning HUD lists by dragging their rendered cards. */
-public class HudMoveScreen extends Screen {
+public class HudMoveScreen extends EditorInputScreen {
+    private static final String MOVE_KEY = "gui.resourcetracker.move.";
     private static final int CARD_EDGE = (UiTheme.BORDER & 0x00FFFFFF) | 0x90000000;
 
     private final Screen parent;
     private final HudMoveLayout layout = new HudMoveLayout();
     private TrackerButton done;
-    private boolean mouseDown;
 
     public HudMoveScreen(Screen parent) {
-        super(Component.translatable("gui.resourcetracker.move.title"));
+        super(Component.translatable(MOVE_KEY + "title"));
         this.parent = parent;
     }
 
@@ -31,35 +31,48 @@ public class HudMoveScreen extends Screen {
     protected void init() {
         clearWidgets();
         layout.resize(width, height);
-        mouseDown = false;
         done = addRenderableWidget(TrackerButton.builder(Component.translatable("gui.resourcetracker.done"), b -> onClose())
                 .bounds(0, 0, HudMoveLayout.DONE_WIDTH, 20).primary().build());
     }
 
     @Override
-    public void extractBackground(GuiGraphicsExtractor context, int mouseX, int mouseY, float delta) {
-        // Keep the game world visible while the player positions cards.
-        context.fill(0, 0, width, height, 0x38000000);
+    protected boolean drawEditorBackground(BackgroundFill fill) {
+        fill.draw(0, 0, width, height, 0x38000000);
+        return true;
     }
 
     @Override
     public void extractRenderState(GuiGraphicsExtractor context, int mouseX, int mouseY, float delta) {
-        handleMouseInput(mouseX, mouseY);
-
-        HudMoveLayout.Card dragged = layout.draggedCard();
-        HudMoveLayout.Card overlap = layout.overlappingCard(dragged);
-        HudMoveLayout.Card hovered = dragged == null ? layout.hoveredCard(mouseX, mouseY) : null;
+        layout.refresh(font, mouseX, mouseY);
+        layout.updateZones(minecraft, minecraft.gui.hud.isHidden());
+        HudMoveLayout.DragPreview preview = layout.preview();
+        HudMoveLayout.Card held = preview == null ? null : preview.held();
+        HudMoveLayout.Card hovered = held == null ? layout.hoveredCard(mouseX, mouseY) : null;
+        HudMoveLayout.Warning warning = layout.warning(hovered);
 
         for (HudMoveLayout.Card card : layout.cards()) {
-            if (card != dragged) drawCard(context, card, card == hovered ? UiTheme.TEXT : CARD_EDGE, false);
+            if (card == held) continue;
+            int edge = card == hovered ? UiTheme.TEXT : CARD_EDGE;
+            if (held == null && warning != null && card == warning.target()) edge = UiTheme.DANGER;
+            drawCard(context, card, edge, false);
         }
-        if (dragged != null) {
+        if (held != null) {
             VersionCompat.nextGuiLayer(context);
-            drawCard(context, dragged, UiTheme.ACCENT, overlap != null);
+            drawCard(context, held, UiTheme.ACCENT, layout.overlappingCard(held) != null);
+        }
+        boolean showDropOutline = preview != null && !held.bounds().equals(preview.result().bounds());
+        if (showDropOutline || warning != null) {
+            VersionCompat.nextGuiLayer(context);
+            if (warning != null) {
+                for (HudMoveLayout.Zone zone : warning.zones()) {
+                    outline(context, zone.left(), zone.top(), zone.right(), zone.bottom(), UiTheme.DANGER);
+                }
+            }
+            if (showDropOutline) drawDropOutline(context, preview.result().bounds());
         }
 
         VersionCompat.nextGuiLayer(context);
-        drawControls(context, dragged, overlap);
+        drawControls(context, preview, warning, showDropOutline, mouseX, mouseY);
         super.extractRenderState(context, mouseX, mouseY, delta);
     }
 
@@ -80,58 +93,61 @@ public class HudMoveScreen extends Screen {
         VersionCompat.pop(context);
     }
 
-    private void drawControls(GuiGraphicsExtractor context, HudMoveLayout.Card dragged, HudMoveLayout.Card overlap) {
-        String hint = Component.translatable(overlap == null
-                ? "gui.resourcetracker.move.drag_hint" : "gui.resourcetracker.move.overlap").getString();
+    private static void drawDropOutline(GuiGraphicsExtractor context, HudMoveLayout.Bounds bounds) {
+        int left = (int) Math.floor(bounds.left()), top = (int) Math.floor(bounds.top());
+        int right = (int) Math.ceil(bounds.right()), bottom = (int) Math.ceil(bounds.bottom());
+        outline(context, left, top, right, bottom, UiTheme.WINDOW);
+        for (int x = left; x < right; x += 8) {
+            int end = Math.min(x + 5, right);
+            context.fill(x, top, end, top + 1, UiTheme.TEXT);
+            context.fill(x, bottom - 1, end, bottom, UiTheme.TEXT);
+        }
+        for (int y = top + 1; y < bottom - 1; y += 8) {
+            int end = Math.min(y + 5, bottom - 1);
+            context.fill(left, y, left + 1, end, UiTheme.TEXT);
+            context.fill(right - 1, y, right, end, UiTheme.TEXT);
+        }
+    }
+
+    private void drawControls(GuiGraphicsExtractor context, HudMoveLayout.DragPreview preview, HudMoveLayout.Warning warning,
+                              boolean showDropOutline, int mouseX, int mouseY) {
+        String hint = warningHint(warning);
         String detail = "";
-        if (dragged != null) {
-            TrackerConfig.TrackingList list = dragged.list();
-            detail = list.name + " · " + list.x + ", " + list.y;
-        } else if (overlap != null) {
-            detail = Component.translatable("gui.resourcetracker.move.overlap_hint", overlap.list().name).getString();
+        if (preview != null) {
+            detail = preview.description(showDropOutline);
+        } else if (warning != null) {
+            detail = Component.translatable(MOVE_KEY + "overlap_hint", warning.target().list().name).getString();
         }
 
         int padding = HudMoveLayout.DONE_WIDTH + 18;
-        int desiredWidth = Math.min(Math.max(font.width(hint), font.width(detail)), 220) + padding;
-        HudMoveLayout.Panel panel = layout.fitPanel(desiredWidth, dragged);
+        int desiredWidth = Math.max(font.width(hint), Math.min(font.width(detail), 220)) + padding;
+        HudMoveLayout.Panel panel = layout.fitPanel(desiredWidth);
         done.setX(panel.right() - HudMoveLayout.DONE_WIDTH - 5);
         done.setY(panel.top() + 5);
-
-        // A large card can fill the viewport. Its drag preview takes priority in that case.
-        done.visible = dragged == null || !panel.covers(dragged);
-        if (!done.visible) return;
 
         context.fill(panel.left(), panel.top(), panel.right(), panel.bottom(), UiTheme.PANEL);
         outline(context, panel.left(), panel.top(), panel.right(), panel.bottom(), UiTheme.BORDER);
         int textWidth = Math.max(1, panel.width() - padding);
         context.text(font, RenderUtils.shortenText(font, hint, textWidth), panel.left() + 6,
-                panel.top() + (detail.isEmpty() ? 11 : 5), overlap == null ? UiTheme.TEXT : UiTheme.DANGER);
+                panel.top() + (detail.isEmpty() ? 11 : 5), warning == null ? UiTheme.TEXT : UiTheme.DANGER);
         if (!detail.isEmpty()) {
             context.text(font, RenderUtils.shortenText(font, detail, textWidth),
                     panel.left() + 6, panel.top() + 16, UiTheme.MUTED);
         }
-    }
-
-    private void handleMouseInput(int mouseX, int mouseY) {
-        layout.update(font, mouseX, mouseY, mouseDown);
-    }
-
-    @Override
-    public boolean mouseClicked(MouseButtonEvent event, boolean doubleClick) {
-        if (super.mouseClicked(event, doubleClick)) return true;
-        if (event.button() != InputConstants.MOUSE_BUTTON_LEFT) return false;
-        mouseDown = true;
-        handleMouseInput((int) event.x(), (int) event.y());
-        return layout.isDragging();
-    }
-
-    @Override
-    public boolean mouseReleased(MouseButtonEvent event) {
-        if (event.button() == InputConstants.MOUSE_BUTTON_LEFT) {
-            mouseDown = false;
-            handleMouseInput((int) event.x(), (int) event.y());
+        if (font.width(hint) > textWidth && panel.contains(mouseX, mouseY)) {
+            VersionCompat.setTooltip(context, font, Component.literal(hint), mouseX, mouseY);
         }
-        return super.mouseReleased(event);
+    }
+
+    private static String warningHint(HudMoveLayout.Warning warning) {
+        if (warning == null) return Component.translatable(MOVE_KEY + "drag_hint").getString();
+        if (warning.zones().isEmpty()) return Component.translatable(MOVE_KEY + "overlap").getString();
+        StringJoiner names = new StringJoiner(", ");
+        for (HudMoveLayout.Zone zone : warning.zones()) {
+            names.add(Component.translatable(MOVE_KEY + zone.kind()).getString());
+        }
+        if (warning.other() != null) names.add(Component.translatable(MOVE_KEY + "card").getString());
+        return Component.translatable(MOVE_KEY + "obstructs", names.toString()).getString();
     }
 
     private static void outline(GuiGraphicsExtractor context, int left, int top, int right, int bottom, int color) {
@@ -142,10 +158,19 @@ public class HudMoveScreen extends Screen {
     }
 
     @Override
+    protected boolean editorLeftClicked(double x, double y) {
+        return layout.beginDrag(font, (int) x, (int) y);
+    }
+
+    @Override
+    protected boolean editorLeftReleased(double x, double y) {
+        return layout.endDrag((int) x, (int) y);
+    }
+
+    @Override
     public void onClose() {
         TrackerConfig.saveAllActiveContextLists();
         ResourceTrackerClient.invalidateTargetItemCache();
-        if (minecraft != null) minecraft.gui.setScreen(parent);
+        if (minecraft != null) VersionCompat.setScreen(minecraft, parent);
     }
-
 }

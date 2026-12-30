@@ -55,14 +55,15 @@ public class HudOverlay {
         for (TrackerConfig.TrackingList list : TrackerConfig.INSTANCE.lists) {
             if (!list.isVisible) continue;
 
-            HudRenderModel model = HudRenderCache.get(list, client.font, client.getWindow().getGuiScaledHeight());
-            HudPlacement placement = model.placement(list.x, list.y, TrackerConfig.clampScale(list.scale),
+            HudRenderCache.Resolved card = HudRenderCache.resolve(list, client.font,
                     client.getWindow().getGuiScaledWidth(), client.getWindow().getGuiScaledHeight());
+            HudPlacement placement = card.placement();
+            if (placement.scale() <= 0) continue;
             VersionCompat.push(context);
             VersionCompat.translate(context, placement.x(), placement.y());
             VersionCompat.scale(context, placement.scale(), placement.scale());
 
-            HudRenderer.render(context, client.font, model);
+            HudRenderer.render(context, client.font, card.model());
 
             VersionCompat.pop(context);
         }

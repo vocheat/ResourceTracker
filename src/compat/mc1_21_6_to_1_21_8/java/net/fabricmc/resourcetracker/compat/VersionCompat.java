@@ -1,6 +1,7 @@
 package net.fabricmc.resourcetracker.compat;
 
 import com.mojang.blaze3d.platform.InputConstants;
+import net.fabricmc.resourcetracker.client.gui.OpeningKeyGuard;
 import com.mojang.blaze3d.platform.Window;
 import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
 import net.fabricmc.fabric.api.resource.ResourceManagerHelper;
@@ -115,10 +116,17 @@ public class VersionCompat {
     /** Screen events respect the Controls binding while vanilla inventory input is active. */
     public static void registerQuickAddInput(KeyMapping key) {
         net.fabricmc.fabric.api.client.screen.v1.ScreenEvents.AFTER_INIT.register((client, screen, width, height) -> {
+            if (screen instanceof OpeningKeyGuard guard && guard.openingKey() >= 0) {
+                net.fabricmc.fabric.api.client.screen.v1.ScreenKeyboardEvents.allowKeyPress(screen).register(
+                        (current, keyCode, scanCode, modifiers) -> !guard.blocksOpeningKey(keyCode));
+                net.fabricmc.fabric.api.client.screen.v1.ScreenKeyboardEvents.beforeKeyRelease(screen).register(
+                        (current, keyCode, scanCode, modifiers) -> guard.releaseOpeningKey(keyCode));
+                return;
+            }
             if (!(screen instanceof net.minecraft.client.gui.screens.inventory.AbstractContainerScreen<?>)) return;
             net.fabricmc.fabric.api.client.screen.v1.ScreenKeyboardEvents.allowKeyPress(screen).register(
                     (current, keyCode, scanCode, modifiers) -> !key.matches(keyCode, scanCode)
-                            || !net.fabricmc.resourcetracker.client.QuickAddController.tryOpen(current));
+                            || !net.fabricmc.resourcetracker.client.QuickAddController.tryOpen(current, keyCode));
             net.fabricmc.fabric.api.client.screen.v1.ScreenMouseEvents.allowMouseClick(screen).register(
                     (current, mouseX, mouseY, button) -> !key.matchesMouse(button)
                             || !net.fabricmc.resourcetracker.client.QuickAddController.tryOpen(current));

@@ -1,16 +1,18 @@
 package net.fabricmc.resourcetracker.client.render;
 
-import net.minecraft.world.item.ItemStack;
-import net.minecraft.network.chat.Component;
+import net.fabricmc.resourcetracker.model.HudLayout;
+import net.fabricmc.resourcetracker.model.HudPlacement;
 import net.minecraft.ChatFormatting;
+import net.minecraft.network.chat.Component;
+import net.minecraft.world.item.ItemStack;
 
 import java.util.List;
-import net.fabricmc.resourcetracker.model.HudPlacement;
 
 /**
  * Immutable, precomputed draw data for one HUD tracking list.
  */
 public final class HudRenderModel {
+    private final HudLayout.Grid grid;
     public final String title;
     public final Component titleComponent;
     public final int titleColor;
@@ -32,30 +34,26 @@ public final class HudRenderModel {
             String title,
             int titleColor,
             int backgroundColor,
-            int backgroundMinX,
-            int backgroundMinY,
-            int backgroundMaxX,
-            int backgroundMaxY,
+            HudLayout.Grid grid,
             boolean showIcons,
-            int columns,
-            int itemsPerColumn,
             List<Row> rows,
             List<Fill> fills,
             String summary,
             int summaryX,
             int summaryColor
     ) {
+        this.grid = grid;
         this.title = title;
         this.titleComponent = Component.literal(title).withStyle(ChatFormatting.BOLD);
         this.titleColor = titleColor;
         this.backgroundColor = backgroundColor;
-        this.backgroundMinX = backgroundMinX;
-        this.backgroundMinY = backgroundMinY;
-        this.backgroundMaxX = backgroundMaxX;
-        this.backgroundMaxY = backgroundMaxY;
+        this.backgroundMinX = -HudLayout.PADDING;
+        this.backgroundMinY = -HudLayout.PADDING;
+        this.backgroundMaxX = grid.right();
+        this.backgroundMaxY = grid.bottom();
         this.showIcons = showIcons;
-        this.columns = columns;
-        this.itemsPerColumn = itemsPerColumn;
+        this.columns = grid.columns();
+        this.itemsPerColumn = grid.itemsPerColumn();
         this.rows = List.copyOf(rows);
         this.fills = List.copyOf(fills);
         this.summary = summary;
@@ -65,8 +63,7 @@ public final class HudRenderModel {
 
     /** Include the positioning outline so rendering and dragging always use the same edges. */
     public HudPlacement placement(double x, double y, float scale, int viewportWidth, int viewportHeight) {
-        return HudPlacement.resolve(x, y, scale, backgroundMinX - 1, backgroundMinY - 1,
-                backgroundMaxX + 1, backgroundMaxY + 1, viewportWidth, viewportHeight);
+        return grid.placement(x, y, scale, viewportWidth, viewportHeight);
     }
 
     /** Precomputed panels, borders and progress strips; no inventory work during rendering. */

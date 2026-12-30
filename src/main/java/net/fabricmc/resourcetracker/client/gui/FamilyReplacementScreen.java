@@ -8,8 +8,11 @@ import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.network.chat.CommonComponents;
 import net.minecraft.network.chat.Component;
+import net.minecraft.world.item.Items;
 
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
 import java.util.function.Consumer;
@@ -36,20 +39,21 @@ public final class FamilyReplacementScreen extends PagedDataScreen {
         this.contextKey = TrackerConfig.getActiveContextKey();
         List<FamilyReplacement.Family> sources = FamilyReplacement.sourceFamilies(list);
         if (!sources.isEmpty()) source = sources.getFirst();
-        target = Arrays.stream(FamilyReplacement.Family.values()).filter(family -> family != source
-                && FamilyReplacement.exists(family.planksId())).findFirst().orElse(null);
+        if (source != null) target = targetFamilies().stream().findFirst().orElse(null);
     }
 
     @Override
     protected void init() {
         layout(0);
-        boolean narrow = contentWidth < 420;
+        showPanel();
         int half = (contentWidth - 6) / 2;
-        button(Component.translatable("gui.resourcetracker.family.from", familyName(source)), left, 32,
-                narrow ? contentWidth : half, b -> choose(true));
-        button(Component.translatable("gui.resourcetracker.family.to", familyName(target)),
+        Component from = Component.translatable("gui.resourcetracker.family.from", familyName(source));
+        Component to = Component.translatable("gui.resourcetracker.family.to", familyName(target));
+        boolean narrow = Math.max(font.width(from), font.width(to)) > half - 8;
+        button(from, left, 32, narrow ? contentWidth : half, b -> choose(true)).active = source != null;
+        button(to,
                 narrow ? left : left + half + 6, narrow ? 58 : 32,
-                narrow ? contentWidth : half, b -> choose(false));
+                narrow ? contentWidth : half, b -> choose(false)).active = source != null;
         FamilyReplacement.Preview preview = FamilyReplacement.preview(list, source, target, displayMultiplier);
         long quantity = preview.rows().stream().filter(FamilyReplacement.Row::matched)
                 .mapToLong(row -> (long) row.count() * displayMultiplier).sum();
@@ -57,49 +61,80 @@ public final class FamilyReplacementScreen extends PagedDataScreen {
         label(Component.translatable("gui.resourcetracker.family.compact_summary", preview.matched(), quantity),
                 left, y, contentWidth).setTooltip(Tooltip.create(Component.translatable("gui.resourcetracker.family.hint")));
         y += 14;
-        y = wrappedLabel(Component.translatable("gui.resourcetracker.family.unchanged_summary", preview.unmatched()),
-                left, y, contentWidth, preview.unmatched() > 0 ? 0xFFFFBB77 : UiTheme.MUTED);
+        if (preview.unmatched() > 0) {
+            y = wrappedLabel(Component.translatable("gui.resourcetracker.family.unchanged_summary", preview.unmatched()),
+                    left, y, contentWidth, 0xFFFFBB77);
+        }
         if (error != null || preview.overflow()) {
-            Component message = error != null ? error : Component.translatable(
-                    "gui.resourcetracker.edit.replace_overflow", TrackerConfig.MAX_TARGET_COUNT);
+            Component message = error != null ? error : ReplacementOutcome.overLimit();
             y = wrappedLabel(message, left, y + 2, contentWidth, UiTheme.DANGER);
         }
         rowTop = y + 4;
-        pageSize = Math.max(1, (height - rowTop - 62) / 24);
-        pagination(preview.rows().size());
-        for (int i = page * pageSize; i < Math.min(preview.rows().size(), (page + 1) * pageSize); i++) {
-            FamilyReplacement.Row row = preview.rows().get(i);
-            int rowY = rowTop + (i % pageSize) * 24;
-            Component destination = row.matched() ? itemName(row.targetId())
-                    : Component.translatable("gui.resourcetracker.family.no_counterpart");
-            Component count = Component.translatable("gui.resourcetracker.item_picker.quantity", (long) row.count() * displayMultiplier);
-            int countWidth = Math.min(contentWidth / 2, font.width(count) + 4);
-            Component full = Component.translatable("gui.resourcetracker.family.row", itemName(row.sourceId()),
-                    destination, (long) row.count() * displayMultiplier);
-            label(itemName(row.sourceId()), left, rowY, contentWidth - countWidth - 4).setTooltip(Tooltip.create(full));
-            label(count, left + contentWidth - countWidth, rowY, countWidth);
-            var result = label(Component.literal("\u2192 ").append(destination), left + 6, rowY + 11, contentWidth - 6);
-            result.setTextColorUneditable(row.matched() ? UiTheme.MUTED : 0xFFFFBB77);
-            result.setTooltip(Tooltip.create(full));
+        boolean hasEffects = preview.outcomes().values().stream()
+                .anyMatch(outcome -> outcome.clearsManualMark() || outcome.keepsPin() || outcome.overflow());
+        int rowHeight = hasEffects ? 40 : 28;
+        pageSize = Math.max(1, (height - rowTop - 54) / rowHeight);
+        List<FamilyReplacement.Row> rows = new ArrayList<>(preview.rows());
+        rows.sort(Comparator.comparing(FamilyReplacement.Row::matched).reversed());
+        pagination(rows.size());
+        for (int i = page * pageSize; i < Math.min(rows.size(), (page + 1) * pageSize); i++) {
+            addRow(rows.get(i), preview, rowTop + (i % pageSize) * rowHeight);
         }
-        if (preview.rows().isEmpty()) label(Component.translatable("gui.resourcetracker.family.empty"),
+        if (rows.isEmpty()) label(Component.translatable("gui.resourcetracker.family.empty"),
                 left, rowTop + 4, contentWidth);
         button(CommonComponents.GUI_CANCEL, left, height - 26, half, b -> onClose());
         var apply = button(Component.translatable("gui.resourcetracker.family.apply"), left + half + 6,
                 height - 26, half, b -> apply());
         apply.active = preview.matched() > 0 && !preview.overflow();
-        apply.setTooltip(Tooltip.create(Component.translatable("gui.resourcetracker.family.apply_hint")));
+        apply.setTooltip(Tooltip.create(preview.overflow() ? ReplacementOutcome.overLimit()
+                : Component.translatable("gui.resourcetracker.family.apply_hint")));
+    }
+
+    private void addRow(FamilyReplacement.Row row, FamilyReplacement.Preview preview, int y) {
+        Component name = itemName(row.sourceId());
+        if (!row.matched()) {
+            Component count = Component.translatable("gui.resourcetracker.item_picker.quantity", (long) row.count() * displayMultiplier);
+            Component status = Component.translatable("gui.resourcetracker.family.no_counterpart");
+            label(name.copy().append(" · ").append(count), left, y, contentWidth);
+            label(status, left + 6, y + 12, contentWidth - 6).setTextColorUneditable(0xFFFFBB77);
+            return;
+        }
+        ReplacementOutcome outcome = preview.outcomes().get(row.targetId());
+        Component change = name.copy().append(" → ").append(itemName(row.targetId()));
+        Component count = outcome.quantity();
+        Component effects = outcome.overflow() ? ReplacementOutcome.overLimit() : outcome.effects();
+        var full = change.copy().append("\n").append(count);
+        if (!effects.getString().isEmpty()) {
+            full.append("\n").append(effects);
+            label(effects, left + 6, y + 24, contentWidth - 6)
+                    .setTextColorUneditable(outcome.overflow() ? UiTheme.DANGER : UiTheme.MUTED);
+        }
+        label(change, left, y, contentWidth).setTooltip(Tooltip.create(full));
+        var quantity = label(count, left + 6, y + 12, contentWidth - 6);
+        quantity.setTextColorUneditable(UiTheme.MUTED);
+        quantity.setTooltip(Tooltip.create(full));
+    }
+
+    private List<FamilyReplacement.Family> targetFamilies() {
+        return Arrays.stream(FamilyReplacement.Family.values()).filter(family -> family != source
+                && FamilyReplacement.exists(family.planksId())).toList();
     }
 
     private void choose(boolean choosingSource) {
         if (!ensureSession()) return;
         List<FamilyReplacement.Family> choices = choosingSource ? FamilyReplacement.sourceFamilies(list)
-                : Arrays.stream(FamilyReplacement.Family.values())
-                .filter(family -> FamilyReplacement.exists(family.planksId())).toList();
+                : targetFamilies();
         Consumer<FamilyReplacement.Family> select = family -> {
             if (!ensureSession()) return;
-            if (choosingSource) source = family;
-            else target = family;
+            if (choosingSource) {
+                var previous = source;
+                source = family;
+                if (source == target || target == null) {
+                    var destinations = targetFamilies();
+                    target = previous != null && destinations.contains(previous)
+                            ? previous : destinations.stream().findFirst().orElse(null);
+                }
+            } else target = family;
             page = 0;
             error = null;
         };
@@ -115,7 +150,7 @@ public final class FamilyReplacementScreen extends PagedDataScreen {
         if (!ensureSession()) return;
         FamilyReplacement.Result result = FamilyReplacement.replace(list, source, target, displayMultiplier);
         if (result == FamilyReplacement.Result.OVERFLOW) {
-            error = Component.translatable("gui.resourcetracker.edit.replace_overflow", TrackerConfig.MAX_TARGET_COUNT);
+            error = ReplacementOutcome.overLimit();
             init();
         } else onClose();
     }
@@ -127,7 +162,8 @@ public final class FamilyReplacementScreen extends PagedDataScreen {
 
     private static Component itemName(String id) {
         var item = VersionCompat.getItem(id);
-        return item == null ? Component.literal(id) : Component.literal(VersionCompat.getItemName(item));
+        return item == null || item == Items.AIR
+                ? Component.literal(id) : Component.literal(VersionCompat.getItemName(item));
     }
 
     private boolean ensureSession() {

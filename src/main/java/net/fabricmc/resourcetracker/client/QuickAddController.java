@@ -7,6 +7,7 @@ import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
+import net.minecraft.world.inventory.AbstractContainerMenu;
 import net.minecraft.world.inventory.Slot;
 import net.minecraft.world.item.ItemStack;
 
@@ -24,22 +25,28 @@ public final class QuickAddController {
     }
 
     public static boolean tryOpen(Screen screen) {
+        return tryOpen(screen, -1);
+    }
+
+    public static boolean tryOpen(Screen screen, int openingKey) {
         // Leave search/rename input to its text field, even when a slot remains hovered.
         if (screen.getFocused() instanceof net.minecraft.client.gui.components.EditBox) return false;
         Minecraft client = Minecraft.getInstance();
         if (client.player == null || client.level == null || !TrackerConfig.hasActiveContext()
                 || VersionCompat.currentScreen(client) != screen
                 || !(screen instanceof AbstractContainerScreen<?> container)) return false;
+        AbstractContainerMenu menu = container.getMenu();
+        if (!client.player.isAlive() || client.player.containerMenu != menu || !menu.stillValid(client.player)) return false;
         Slot slot = HoveredSlotAccess.get(screen);
         // A tooltip/recipe overlay is not an inventory slot. Also reject inactive/phantom slots.
         if (slot == null || !slot.isActive() || slot.container == null
-                || !container.getMenu().slots.contains(slot)) return false;
+                || !menu.slots.contains(slot)) return false;
         ItemStack stack = slot.getItem();
         if (stack.isEmpty() || stack.getCount() < 1) return false;
         String itemId = VersionCompat.getItemId(stack.getItem());
         if (!VersionCompat.isValidItemId(itemId) || "minecraft:air".equals(itemId)) return false;
         QuickAddScreen confirmation = new QuickAddScreen(container, itemId, stack.getCount(),
-                TrackerConfig.getActiveContextKey(), client.player.containerMenu);
+                TrackerConfig.getActiveContextKey(), openingKey);
         preservedParent = screen;
         try {
             VersionCompat.setScreen(client, confirmation);

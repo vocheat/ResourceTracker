@@ -26,11 +26,44 @@ public final class ItemReplacementRegression {
             Files.createDirectories(scratch);
             directory.set(loader, scratch);
         }
+        previewsMatchDisplayedTargets();
         replacementAndUndo();
         mergeAndRejection();
         scaledDraftMerge();
         draft();
         System.out.println("Item replacement regression checks passed");
+    }
+
+    private static void previewsMatchDisplayedTargets() {
+        var list = new TrackerConfig.TrackingList();
+        var source = new TrackerConfig.TrackedItem("minecraft:oak_planks", 32);
+        var existing = new TrackerConfig.TrackedItem("minecraft:spruce_planks", 64);
+        source.pinned = true;
+        existing.toggleCollected();
+        list.items.add(source);
+        list.items.add(existing);
+
+        var normal = ItemReplacement.preview(list, source, existing.itemId, 1);
+        check(normal.result() == ItemReplacement.Result.REPLACED
+                && normal.outcome().shownExisting() == 64 && normal.outcome().shownIncoming() == 32
+                && normal.outcome().shownTarget() == 96, "preview uses current plus incoming quantity");
+        var draft = ItemReplacement.preview(list, source, existing.itemId, 3).outcome();
+        check(draft.shownExisting() == 192 && draft.shownIncoming() == 96 && draft.shownTarget() == 288
+                && draft.baseTarget() == 96 && draft.keepsPin() && draft.clearsManualMark(),
+                "draft preview scales both terms once and reports effects of both rows");
+        var newRow = ItemReplacement.preview(list, source, "minecraft:birch_planks", 3);
+        check(newRow.outcome().shownExisting() == 0 && newRow.outcome().shownTarget() == 96
+                && !newRow.outcome().clearsManualMark() && newRow.outcome().keepsPin(),
+                "a new row shows the carried target and affects only source state");
+        check(list.items.size() == 2 && existing.targetCount == 64 && existing.isManuallyCollected(),
+                "preview leaves the rows and their marks untouched");
+
+        existing.targetCount = TrackerConfig.MAX_TARGET_COUNT - 7;
+        var overflow = ItemReplacement.preview(list, source, existing.itemId, 1);
+        check(overflow.result() == ItemReplacement.Result.OVERFLOW
+                && overflow.outcome().shownTarget() == (long) TrackerConfig.MAX_TARGET_COUNT + 25
+                && ItemReplacement.preview(list, source, "minecraft:birch_planks", 1).result()
+                == ItemReplacement.Result.REPLACED, "only the overflowing option is blocked");
     }
 
     private static void replacementAndUndo() {

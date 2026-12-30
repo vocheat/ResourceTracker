@@ -74,6 +74,15 @@ public final class ImportRegressionTest {
         rejected(ImportService.read(json, ENVIRONMENT), "Component-sensitive JSON");
         Files.writeString(json, "{\"Materials\":[{\"Item\":\"minecraft:stone\",\"Total\":1},{\"Item\":\"minecraft:unknown\",\"Total\":2}]}");
         rejected(ImportService.read(json, ENVIRONMENT), "Unknown row blocks partial import");
+        Files.writeString(json, "{\"Materials\":[");
+        result = ImportService.read(json, ENVIRONMENT);
+        rejected(result, "Malformed JSON reaches the preview with diagnostics");
+        require(result.diagnostics().getFirst().startsWith("Malformed materials JSON:"), "JSON syntax diagnostic");
+        Files.delete(json);
+        try {
+            ImportService.read(json, ENVIRONMENT);
+            throw new AssertionError("A missing file returned a preview");
+        } catch (java.nio.file.NoSuchFileException expected) { }
     }
 
     private static void packedStates() {
